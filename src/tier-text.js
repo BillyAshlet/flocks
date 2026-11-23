@@ -18,6 +18,7 @@
  */
 
 import {
+  deriveSchool,
   effectiveMaxSpeed,
   effectiveTurnSpeed,
   energyCapacityFor,
@@ -63,31 +64,26 @@ const ALPHA_W = sym('traits.sizeTurnPenaltyExponent', '\\alpha_\\omega');
 const PHI_W = sym('traits.minTurnFactor', '\\phi_\\omega');
 // Tier 3
 const KREL = sym('relations.k', 'k_{\\text{hunt}}');
+const RSENSE = sym('schools.*.huntSenseRadius', 'R_{\\text{sense}}');
+const RLOCK = sym('schools.*.lockRadius', 'R_{\\text{lock}}');
+// Hunting radii are read off the largest school, the one that hunts at
+// tiers 3 and 4; the first school is the prey there.
+const hunter = (config) =>
+  deriveSchool(config, config.schools.reduce((a, b) => (b.size > a.size ? b : a)));
 // Tier 5 size scaling of the energy store and of metabolism.
 const E1 = sym('ecology.energyCapacity', 'E_1');
 const ALPHA_E = sym('ecology.capacitySizeExponent', '\\alpha_E');
 const ALPHA_MU = sym('ecology.basalSizeExponent', '\\alpha_\\mu');
-const HYST = sym('relations.hysteresis', 'h');
-const FD = sym('perception.detectionLengthFactor', 'f_D');
-const FSENSE = sym('relations.schoolSenseFactor', 'f_{\\text{sense}}');
-const FLOCK = sym('relations.burstRadiusFactor', 'f_{\\text{lock}}');
 const WP = sym('relations.pursuitWeight', '\\mathrm{w}_p');
 const WB = sym('relations.burstWeight', '\\mathrm{w}_b');
-const TIE = sym('relations.targetTieTolerance', '\\tau');
-const TGIVE = sym('relations.giveUpSeconds', 't_{\\text{give}}');
 const TLEAD = sym('locomotion.interceptLookAhead', 't_{\\text{lead}}');
-const SOCIAL = sym('locomotion.burstSocialSuppression', '\\gamma_{\\text{social}}');
-const BURST = sym('locomotion.burstFactor', '\\beta');
-const BTURN = sym('locomotion.burstTurnFactor', '\\gamma_\\omega');
-const BUDGET = sym('locomotion.burstForceBudget', '\\gamma_F');
-const CAPTURE = sym('capture.captureLengthFactor', 'c');
 // Tier 4
-const FOV = sym('perception.fovDegrees', '\\varphi');
-const WE = sym('relations.evadeWeight', '\\mathrm{w}_e');
 const ETA = sym('relations.signalThreshold', '\\eta');
+const RALARM = sym('schools.*.alarmRadius', 'R_{\\text{alarm}}');
+const RTHREAT = sym('schools.*.threatRadius', 'R_{\\text{threat}}');
+const RSTARTLE = sym('schools.*.startleRadius', 'R_{\\text{startle}}');
+const RRELAY = sym('schools.*.relayRadius', 'R_{\\text{relay}}');
 const TREF = sym('relations.refractoryTime', 't_{\\text{ref}}');
-const RISE = sym('relations.panicRiseRate', '\\lambda_{\\uparrow}');
-const DECAY = sym('relations.panicDecayRate', '\\lambda_{\\downarrow}');
 // Tier 5
 const MU0 = sym('ecology.basalRate', '\\mu_0');
 const MUB = sym('ecology.burstMetabolicRate', '\\mu_b');
@@ -101,7 +97,7 @@ const KAPPA = sym('ecology.captureEnergyPerSize', '\\kappa');
 const KMAX = sym('relations.KMax', 'k_{\\max}');
 // Tier 6
 const WEM = sym('relations.emergencyAlignmentWeight', '\\mathrm{w}_{\\text{copy}}');
-const FSIG = sym('relations.signalRadiusFactor', 'f_{\\text{sig}}');
+const RSIG = sym('schools.*.signalRadius', 'R_{\\text{sig}}');
 const BSRC = sym('relations.alignmentSourceBoost', '\\beta_{\\text{src}}');
 const BRCV = sym('relations.alignmentReceiverBoost', '\\beta_{\\text{rcv}}');
 const RCVMAX = sym('relations.alignmentReceiverMax', '\\beta_{\\max}');
@@ -216,6 +212,9 @@ export const TIER_TEXT = {
                 ? `\\mathbf{c}_i = \\frac{\\sum_{d_{ij} < ${rc(config)}} q_j\\,\\mathbf{x}_j}{\\sum_{d_{ij} < ${rc(config)}} q_j} - \\mathbf{x}_i,\\qquad q_j = \\frac{1}{d_{ij}^{2} + (0.15\\,${rc(config)})^{2}}`
                 : `\\mathbf{c}_i = \\frac{1}{n_c}\\!\\sum_{d_{ij} < ${rc(config)}}\\! \\mathbf{x}_j - \\mathbf{x}_i`,
           ],
+          // Drawn under the formulas: the rules' directions, and each
+          // neighbor's share of them (src/neighbor-figure.js).
+          figure: 'neighbors',
           where: [
             { tex: '\\mathbf{s}_i', name: 'separation', meaning: 'direction fish i wants to move to get away from close neighbors' },
             { tex: '\\mathbf{a}_i', name: 'alignment', meaning: 'the average velocity of its neighbors' },
@@ -364,95 +363,61 @@ export const TIER_TEXT = {
         {
           title: 'Who hunts whom',
           text: [
-            'Only size decides. A fish hunts another species when it is at least k times larger, up to an upper edge of the size window (2.5 here; it becomes adjustable at tier 5). A small margin h keeps a hunt from flickering on and off at the edge.',
-          ],
-          formulas: [
-            `r = \\frac{b_{\\text{hunter}}}{b_{\\text{prey}}},\\qquad \\text{hunts if } ${KREL} \\le r \\le 2.5,\\qquad \\text{keeps hunting while } ${KREL} - ${HYST} \\le r \\le 2.5 + ${HYST}`,
-          ],
-          where: [
-            { tex: 'r', name: 'size ratio', meaning: 'the hunter’s body size over the prey’s' },
-            { tex: KREL, name: 'hunting threshold', meaning: 'how many times larger a fish must be to hunt another', value: ({ config }) => config.relations.k },
-            { tex: HYST, name: 'margin', meaning: 'extra room before an ongoing hunt stops, so it does not flicker', value: ({ config }) => config.relations.hysteresis },
-            { tex: '2.5', name: 'upper edge', meaning: 'beyond this ratio prey is too small to chase; adjustable at tier 5' },
+            'Only body size decides. A fish hunts another species when it is between a lower and an upper multiple of that species’ size: the lower one is set here, the upper one at tier 5. A hunt that has started gets a little extra room at both edges, so it does not switch on and off when two sizes sit right at an edge.',
           ],
         },
         {
           title: 'Two radii',
           text: [
-            'Both radii grow with the hunter’s own neighbor radius. Out to the sensing radius, a hunter with no target steers toward the plain center of the prey it senses. Within the lock radius it picks one fish.',
+            'Each species sets both radii itself. Out to the sensing radius, a hunter with no target steers toward the plain center of the prey it senses. Within the lock radius it picks one fish.',
           ],
           formulas: [
-            (config) => `D = ${FD}\\,${rc(config)},\\qquad R_{\\text{sense}} = ${FSENSE}\\,D,\\qquad R_{\\text{lock}} = ${FLOCK}\\,D`,
-            `\\mathbf{F}^{\\text{scan}}_i = ${WP}\\,\\operatorname{steer}\\!\\left(\\bar{\\mathbf{x}}_{\\text{prey}} - \\mathbf{x}_i\\right)`,
+            `\\mathbf{F}^{\\text{scan}}_i = ${WP}\\,\\operatorname{steer}(\\bar{\\mathbf{x}}_{\\text{prey}} - \\mathbf{x}_i),\\qquad \\text{over prey with } d < ${RSENSE}`,
+            `\\text{target} = \\text{nearest prey with } d < ${RLOCK}`,
           ],
           where: [
-            { tex: 'D', name: 'detection length', meaning: 'the hunter’s base reach, a share of its cohesion radius', value: ({ derived }) => derived.detectionLength },
-            { tex: FD, name: 'detection factor', meaning: 'detection length as a share of the cohesion radius', value: ({ config }) => config.perception.detectionLengthFactor },
-            { tex: RC_SET, name: 'cohesion radius', meaning: 'the hunter’s own neighbor radius from tier 1', value: ({ derived }) => derived.cohesionRadius },
-            { tex: FSENSE, name: 'sensing factor', meaning: 'sensing radius in detection lengths', value: ({ config }) => config.relations.schoolSenseFactor },
-            { tex: 'R_{\\text{sense}}', name: 'sensing radius', meaning: 'how far a hunter senses prey', value: ({ config, derived }) => derived.detectionLength * config.relations.schoolSenseFactor },
-            { tex: FLOCK, name: 'lock factor', meaning: 'lock radius in detection lengths', value: ({ config }) => config.relations.burstRadiusFactor },
-            { tex: 'R_{\\text{lock}}', name: 'lock radius', meaning: 'how close prey must be to be picked as a target', value: ({ config, derived }) => derived.detectionLength * config.relations.burstRadiusFactor },
-            { tex: WP, name: 'pursuit weight', meaning: 'how strongly a hunter steers toward prey', value: ({ config }) => config.relations.pursuitWeight },
-            { tex: '\\bar{\\mathbf{x}}_{\\text{prey}}', name: 'prey center', meaning: 'plain average position of the prey the hunter senses' },
+            { tex: RSENSE, name: 'sensing radius', meaning: 'how far a hunter senses prey, set for each species (here the hunter’s)', value: ({ config }) => hunter(config).huntSenseRadius },
+            { tex: RLOCK, name: 'lock radius', meaning: 'how close prey must be to become the target', value: ({ config }) => hunter(config).lockRadius },
+            { tex: '\\bar{\\mathbf{x}}_{\\text{prey}}', name: 'prey center', meaning: 'plain average position of the prey within the sensing radius' },
+            { tex: 'd', name: 'distance', meaning: 'distance from the hunter to a prey fish' },
           ],
         },
         {
           title: 'Choosing and giving up',
           text: [
-            'The nearest prey inside the lock radius wins. Two candidates count as equally near when their distances differ by less than a fraction τ of the farther one; then the one more in front of the hunter wins. A locked hunter switches only to a fish that is clearly nearer. If no new closest distance is reached for t_give seconds, it gives up and ignores that fish until it leaves the lock radius.',
-          ],
-          formulas: [
-            `|d_a - d_b| \\le ${TIE}\\,\\max(d_a, d_b) \;\\Rightarrow\; \\text{prefer larger } \\hat{\\mathbf{v}}_i \\cdot \\hat{\\mathbf{d}}`,
-            `\\text{give up if } \\min_{t' \\in [t - ${TGIVE},\\,t]} d(t') \\text{ is no new minimum}`,
-          ],
-          where: [
-            { tex: 'd_a,\\ d_b', name: 'candidate distances', meaning: 'distances from the hunter to two possible targets' },
-            { tex: TIE, name: 'tie tolerance', meaning: 'how close two distances must be to count as equally near', value: ({ config }) => config.relations.targetTieTolerance },
-            { tex: '\\hat{\\mathbf{v}}_i \\cdot \\hat{\\mathbf{d}}', name: 'in front', meaning: 'how directly ahead of the hunter a candidate is, from −1 behind to 1 straight ahead' },
-            { tex: TGIVE, name: 'give-up time', meaning: 'seconds without getting any closer before a hunter gives up', value: ({ config }) => config.relations.giveUpSeconds, unit: ' s' },
+            'The nearest fish inside the lock radius becomes the target; of two about equally near, the one more in front of the hunter wins. A locked hunter switches only to a fish that is clearly nearer. If it stops gaining on its target for a while, it gives up and leaves that fish alone until the fish is out of the lock radius.',
           ],
         },
         {
           title: 'The lunge',
           text: [
-            'A locked hunter steers at its target, and sprints: an extra force aims at where the target will be a moment ahead. While sprinting, its pull toward its own school weakens, its top speed rises, its force budget grows and its turning stiffens, so it overshoots when the prey swerves.',
+            'A locked hunter steers at its target and lunges: an extra force aims at where the target will be a moment ahead. While lunging it is pulled less toward its own school, can steer harder, and turns more slowly, so it can overshoot when the prey swerves.',
           ],
           formulas: [
-            `\\begin{aligned}\\mathbf{F}^{\\text{hunt}}_i ={} & ${WP}\\,\\operatorname{steer}(\\mathbf{x}_t - \\mathbf{x}_i) \\\\ & + ${WB}\\,\\operatorname{steer}\\!\\left(\\mathbf{x}_t + \\mathbf{v}_t\\,\\min\\!\\left(${TLEAD},\\tfrac{d}{v_0}\\right) - \\mathbf{x}_i\\right)\\end{aligned}`,
-            `\\mathrm{w}_a, \\mathrm{w}_c \\times ${SOCIAL},\\qquad v_{\\max} \\times ${BURST},\\qquad \\omega \\times ${BTURN},\\qquad F_{\\max} \\times ${BUDGET}`,
+            `\\begin{aligned}\\mathbf{F}^{\\text{hunt}}_i ={} & ${WP}\\,\\operatorname{steer}(\\mathbf{x}_t - \\mathbf{x}_i) \\\\ & + ${WB}\\,\\operatorname{steer}(\\tilde{\\mathbf{x}}_t - \\mathbf{x}_i)\\end{aligned},\\qquad \\tilde{\\mathbf{x}}_t = \\mathbf{x}_t + \\mathbf{v}_t \\min\\!\\left(${TLEAD}, \\tfrac{d}{v_0}\\right)`,
           ],
           where: [
             { tex: '\\mathbf{x}_t,\\ \\mathbf{v}_t', name: 'target', meaning: 'position and velocity of the locked prey' },
+            { tex: '\\tilde{\\mathbf{x}}_t', name: 'lead point', meaning: 'where the target will be a moment ahead' },
             { tex: 'd', name: 'distance', meaning: 'distance from the hunter to its target' },
+            { tex: WP, name: 'pursuit weight', meaning: 'how strongly a hunter steers at where its prey is', value: ({ config }) => config.relations.pursuitWeight },
             { tex: WB, name: 'lunge weight', meaning: 'how strongly the hunter steers at where the target is heading', value: ({ config }) => config.relations.burstWeight },
             { tex: TLEAD, name: 'lead time', meaning: 'the longest look ahead along the target’s motion', value: ({ config }) => config.locomotion.interceptLookAhead, unit: ' s' },
             { tex: 'v_0', name: 'base top speed', meaning: 'the hunter’s top speed before size scaling', value: ({ school }) => school.maxSpeed },
-            { tex: SOCIAL, name: 'social damping', meaning: 'how much of its pull toward its school a lunging hunter keeps', value: ({ config }) => config.locomotion.burstSocialSuppression },
-            { tex: BURST, name: 'sprint speed', meaning: 'top speed multiplier while lunging', value: ({ config }) => config.locomotion.burstFactor },
-            { tex: BTURN, name: 'sprint turning', meaning: 'turn rate multiplier while lunging', value: ({ config }) => config.locomotion.burstTurnFactor },
-            { tex: BUDGET, name: 'sprint force', meaning: 'force cap multiplier while lunging', value: ({ config }) => config.locomotion.burstForceBudget },
-            { tex: 'F_{\\max}', name: 'force cap', meaning: 'the largest steering force a fish can apply' },
           ],
         },
         {
           title: 'Capture',
           text: [
-            'A locked target within reach of the mouth is eaten and removed. Reach is a fraction of the two body lengths together. Prey too small to be worth a chase (beyond the size window) are also eaten if they drift into the mouth.',
+            'A locked target that comes within reach of the hunter’s mouth is eaten and removed. Reach grows with the body lengths of both fish. Prey too small to be worth a chase are also eaten if they drift into the mouth.',
           ],
-          formulas: [
-            `d \\le ${CAPTURE}\\,(L_{\\text{hunter}} + L_{\\text{prey}})`,
-          ],
-          where: [
-            { tex: CAPTURE, name: 'reach factor', meaning: 'mouth reach as a share of both body lengths together', value: ({ config }) => config.capture.captureLengthFactor },
-            { tex: 'L_{\\text{hunter}},\\ L_{\\text{prey}}', name: 'body lengths', meaning: 'lengths of the hunter and the prey' },
-          ],
+          note: 'The numbers behind these rules were tuned by eye in this tank. None comes from measurements of real fish.',
         },
         {
           title: 'Where this differs from textbook boids',
           list: [
             'Predator and prey roles are not assigned; they follow from the size ratio and can change when sizes change.',
-            'The lunge aims a short time ahead of the target (at most 1.3 s of its current velocity).',
+            'The lunge aims a short time ahead of the target, not at where it is.',
             'A hunter never coordinates with others of its school; any group hunting is emergent.',
           ],
         },
@@ -474,29 +439,20 @@ export const TIER_TEXT = {
         {
           title: 'A forward cone',
           text: [
-            'A fish now sees only neighbors in front of it, within a cone of angle φ. The cone limits alignment, cohesion and who hears an alarm. Separation still works all around.',
-          ],
-          formulas: [
-            `j \\text{ seen by } i \\iff \\hat{\\mathbf{v}}_i \\cdot \\hat{\\mathbf{d}}_{ij} \\ge \\cos\\frac{${FOV}}{2}`,
-          ],
-          where: [
-            { tex: FOV, name: 'field of view', meaning: 'the full opening angle of the cone', value: ({ config }) => config.perception.fovDegrees, unit: '°' },
-            { tex: '\\hat{\\mathbf{v}}_i', name: 'heading', meaning: 'the direction fish i is swimming' },
-            { tex: '\\hat{\\mathbf{d}}_{ij}', name: 'direction', meaning: 'unit vector from fish i toward fish j' },
+            'A fish now sees only neighbors in front of it, within a cone. The cone limits alignment, cohesion and who hears an alarm. Separation still works all around.',
           ],
         },
         {
           title: 'Sensing a hunter',
           text: [
-            'A fish senses any fish that hunts its species within its threat radius, in every direction. Threat grows linearly from zero at the edge to one at contact.',
+            'A fish senses any fish that hunts its species within its threat radius, in every direction. Each species sets its own threat radius. Threat grows linearly from zero at the edge to one at contact, and only the nearest hunter counts. Only within the smaller startle radius does the fish panic fully.',
           ],
           formulas: [
-            (config) => `R_p = ${FD}\\,${rc(config)},\\qquad T_i = \\max_{\\text{hunters}} \\left(1 - \\frac{d}{R_p}\\right)`,
+            `T_i = \\max_{\\text{hunters}} \\left(1 - \\frac{d}{${RTHREAT}}\\right),\\qquad \\text{panics fully once } d < ${RSTARTLE}`,
           ],
           where: [
-            { tex: 'R_p', name: 'threat radius', meaning: 'how far a fish senses a hunter', value: ({ derived }) => derived.panicRadius },
-            { tex: FD, name: 'detection factor', meaning: 'threat radius as a share of the fish’s cohesion radius', value: ({ config }) => config.perception.detectionLengthFactor },
-            { tex: RC_SET, name: 'cohesion radius', meaning: 'the fish’s own neighbor radius from tier 1', value: ({ derived }) => derived.cohesionRadius },
+            { tex: RTHREAT, name: 'threat radius', meaning: 'how far a fish senses a hunter, set for each species', value: ({ derived }) => derived.threatRadius },
+            { tex: RSTARTLE, name: 'startle radius', meaning: 'how close a hunter must come before the fish panics fully and sends a pulse', value: ({ derived }) => derived.startleRadius },
             { tex: 'T_i', name: 'threat', meaning: 'how close the nearest hunter is, 0 at the edge and 1 at contact' },
             { tex: 'd', name: 'distance', meaning: 'distance to a hunter' },
           ],
@@ -504,52 +460,32 @@ export const TIER_TEXT = {
         {
           title: 'The alarm pulse',
           text: [
-            'A fish sends a pulse when a threat first grips it (T passes 0.55; it lets go below 0.25), or when the pulse it hears from neighbors it can see passes a threshold η. A pulse starts at 1 and fades within a fraction of a second. After sending, a fish cannot send again for a refractory time.',
+            'A fish sends a pulse when a hunter first comes within its startle radius. It cannot be set off this way again until the hunter is back beyond its release radius.',
+            'A fish also sends a pulse when it hears one from a neighbor it can see. A pulse is weaker the farther away its sender is, and it dies out quickly: a fresh pulse is passed on by neighbors within the relay radius, and out to the alarm radius it is heard but too weak to pass on. After sending, a fish has to wait before it can send again.',
           ],
           formulas: [
-            (config) => `h_i = \\max_{j \\text{ seen},\\ d_{ij} < ${rc(config)}} a_j\\left(1 - \\frac{d_{ij}}{${rc(config)}}\\right),\\qquad \\text{send if } h_i \\ge ${ETA} \\text{ and } ${TREF} \\text{ has passed}`,
-            `a_i \\leftarrow 1 \\text{ on sending},\\qquad a_i \\leftarrow a_i\\,e^{-\\Delta t / 0.35} \\text{ otherwise}`,
+            `h_i = \\max_{j \\text{ seen},\\ d_{ij} < ${RALARM}} a_j\\left(1 - \\frac{d_{ij}}{${RALARM}}\\right),\\qquad \\text{send if } h_i \\ge 1 - \\frac{${RRELAY}}{${RALARM}} \\text{ and } ${TREF} \\text{ has passed}`,
           ],
           where: [
             { tex: 'h_i', name: 'heard pulse', meaning: 'the strongest pulse fish i hears from neighbors it can see' },
             { tex: 'a_j', name: 'pulse', meaning: 'the pulse neighbor j is sending, 1 when sent and fading after' },
-            { tex: ETA, name: 'alarm threshold', meaning: 'how strong a heard pulse must be to set a fish off', value: ({ config }) => config.relations.signalThreshold },
+            { tex: RALARM, name: 'alarm radius', meaning: 'how far a pulse carries, set for each species', value: ({ derived }) => derived.alarmRadius },
+            { tex: RRELAY, name: 'relay radius', meaning: 'how far a fresh pulse is passed on, set for each species', value: ({ derived }) => derived.relayRadius },
             { tex: TREF, name: 'refractory time', meaning: 'seconds before a fish can send again', value: ({ config }) => config.relations.refractoryTime, unit: ' s' },
-            { tex: '0.35', name: 'fade time', meaning: 'seconds for a pulse to fall to about a third; adjustable at tier 6' },
           ],
         },
         {
           title: 'Panic',
           text: [
-            'Sending a pulse pins panic at full for half a second. Otherwise panic heads toward the threat the fish senses itself, rising and falling at their own rates.',
-          ],
-          formulas: [
-            `p^{*} = \\max\\!\\left(T_i \\text{ if gripped},\\ 1 \\text{ for } 0.5\\text{ s after sending}\\right)`,
-            `p \\leftarrow p + (p^{*} - p)\\left(1 - e^{-\\lambda\\,\\Delta t}\\right),\\qquad \\lambda = \\begin{cases} ${RISE} & p^{*} > p \\\\ ${DECAY} & \\text{otherwise} \\end{cases}`,
-          ],
-          where: [
-            { tex: 'p', name: 'panic', meaning: 'how scared a fish is, from 0 to 1' },
-            { tex: 'p^{*}', name: 'panic target', meaning: 'the level panic is heading toward' },
-            { tex: RISE, name: 'rise rate', meaning: 'how fast panic climbs toward its target', value: ({ config }) => config.relations.panicRiseRate, unit: '/s' },
-            { tex: DECAY, name: 'decay rate', meaning: 'how fast panic falls back', value: ({ config }) => config.relations.panicDecayRate, unit: '/s' },
-            { tex: '0.5\\text{ s}', name: 'hold time', meaning: 'how long panic stays full after sending a pulse; adjustable at tier 6' },
+            'Sending a pulse pins panic at full for a moment, whatever the fish itself can sense. This is how a fish that never saw the hunter can panic fully. Otherwise panic follows the threat the fish senses. It climbs fast and falls slowly.',
           ],
         },
         {
           title: 'Fleeing',
           text: [
-            'Only a fish that senses a hunter itself gets an escape direction: away from where the hunter will be 0.15 s ahead, plus a little sideways. Fish that are only alarmed know nothing about the hunter; they turn with the school through alignment. Panic also loosens cohesion, speeds up turning and raises the top speed.',
+            'Only a fish that senses a hunter itself gets an escape direction: away from where the hunter is about to be, plus a little sideways. The closer the hunter and the more scared the fish, the harder it flees. Fish that are only alarmed know nothing about the hunter; they turn with the school through alignment. Panic also loosens cohesion and speeds up turning.',
           ],
-          formulas: [
-            `\\mathbf{F}^{\\text{flee}}_i = ${WE}\\,T_i\\,(1 + p)\\,\\operatorname{steer}(\\mathbf{e}_i)`,
-            `\\mathrm{w}_c \\times \\max(0,\\,1 - 0.6\\,p),\\qquad \\omega \\times (1 + 1.2\\,p),\\qquad v_{\\max} \\times 1.15 \\text{ when } p > 0.06`,
-          ],
-          where: [
-            { tex: WE, name: 'flee weight', meaning: 'how strongly a threatened fish steers away', value: ({ config }) => config.relations.evadeWeight },
-            { tex: '\\mathbf{e}_i', name: 'escape direction', meaning: 'away from where the hunters will be 0.15 s ahead, plus a little sideways' },
-            { tex: 'T_i,\\ p', name: 'threat and panic', meaning: 'from the sections above' },
-            { tex: '0.6,\\ 1.2,\\ 1.15,\\ 0.06', name: 'panic effects', meaning: 'cohesion loss, turning gain, speed gain and the panic needed for it; adjustable at tier 6' },
-          ],
+          note: 'The numbers behind these rules were tuned by eye in this tank. None comes from measurements of real fish.',
         },
         {
           title: 'Where this differs from textbook boids',
@@ -685,21 +621,19 @@ export const TIER_TEXT = {
         {
           title: 'Copying heading',
           text: [
-            'A fish whose panic has passed the alarm threshold broadcasts its heading to the neighbors that can see it, within a signal radius. Close and very scared senders count far more. A receiver steers along the combined heading, as strongly as its most urgent sender. A scared fish also listens harder to ordinary alignment when its neighbors are scared too. None of this pulls fish together.',
+            'A fish whose panic has passed the signal threshold broadcasts its heading to the neighbors that can see it, within a signal radius. Close and very scared senders count far more. A receiver steers along the combined heading, as strongly as its most urgent sender. A scared fish also listens harder to ordinary alignment when its neighbors are scared too. None of this pulls fish together.',
           ],
           formulas: [
-            `R_{\\text{sig}} = ${FSIG}\\,${RA},\\qquad q_j = \\left(1 - \\frac{d_{ij}}{R_{\\text{sig}}}\\right) p_j \\left(1 + ${BSRC}\\,p_j^{2}\\right) \\quad (p_j \\ge \\eta)`,
-            `\\mathbf{F}^{\\text{copy}}_i = ${WEM}\\,\\max_j\\!\\left[\\left(1 - \\frac{d_{ij}}{R_{\\text{sig}}}\\right) p_j\\right] \\operatorname{steer}\\!\\Big(\\sum_j q_j\\,\\hat{\\mathbf{v}}_j\\Big)`,
+            `q_j = \\left(1 - \\frac{d_{ij}}{${RSIG}}\\right) p_j \\left(1 + ${BSRC}\\,p_j^{2}\\right) \\quad (p_j \\ge \\eta)`,
+            `\\mathbf{F}^{\\text{copy}}_i = ${WEM}\\,\\max_j\\!\\left[\\left(1 - \\frac{d_{ij}}{${RSIG}}\\right) p_j\\right] \\operatorname{steer}\\!\\Big(\\sum_j q_j\\,\\hat{\\mathbf{v}}_j\\Big)`,
             `\\mathrm{w}_a \\times \\min\\!\\left(1 + ${BRCV}\\,\\bar{p}_{\\text{nbr}}\\,p_i,\\ ${RCVMAX}\\right)`,
           ],
           where: [
-            { tex: 'R_{\\text{sig}}', name: 'signal radius', meaning: 'how far a heading is broadcast', value: ({ config, derived }) => derived.alignmentRadius * config.relations.signalRadiusFactor },
-            { tex: FSIG, name: 'signal factor', meaning: 'signal radius as a share of the alignment radius', value: ({ config }) => config.relations.signalRadiusFactor },
-            { tex: RA, name: 'alignment radius', meaning: 'from tier 1', value: ({ derived }) => derived.alignmentRadius },
+            { tex: RSIG, name: 'signal radius', meaning: 'how far a heading is broadcast, set for each species', value: ({ derived }) => derived.signalRadius },
             { tex: 'q_j', name: 'sender weight', meaning: 'how much sender j counts: closer and more scared counts more' },
             { tex: 'p_j,\\ p_i', name: 'panic', meaning: 'panic of the sender and of the receiver' },
             { tex: BSRC, name: 'sender boost', meaning: 'how much extra a very scared sender counts', value: ({ config }) => config.relations.alignmentSourceBoost },
-            { tex: '\\eta', name: 'alarm threshold', meaning: 'the panic a sender needs, from tier 4', value: ({ config }) => config.relations.signalThreshold },
+            { tex: ETA, name: 'signal threshold', meaning: 'the panic a sender needs to broadcast its heading', value: ({ config }) => config.relations.signalThreshold },
             { tex: WEM, name: 'copy weight', meaning: 'how strongly a receiver steers along the broadcast heading', value: ({ config }) => config.relations.emergencyAlignmentWeight },
             { tex: '\\hat{\\mathbf{v}}_j', name: 'sender heading', meaning: 'the direction sender j is swimming' },
             { tex: BRCV, name: 'listening boost', meaning: 'how much more a scared fish follows scared neighbors', value: ({ config }) => config.relations.alignmentReceiverBoost },
@@ -772,7 +706,7 @@ export const TIER_TEXT = {
           list: [
             'The smallest neighbor radius, and how separation and cohesion fall off with distance.',
             'How strongly species push each other apart, the force cap, the pitch limit and the wander.',
-            'The finer panic settings from tier 4: how a threat grips and lets go, how long panic holds, how fast the pulse fades, and how panic changes turning, speed and cohesion.',
+            'The finer panic settings from tier 4: the release radius, how long panic holds, how fast the pulse fades, and how panic changes turning, speed and cohesion.',
             'The finer energy settings from tier 5: store size and its scaling, grazing thresholds and reach, and plankton particle settings.',
           ],
         },

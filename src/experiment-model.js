@@ -54,6 +54,8 @@ export function visualLength(size, visual) {
   return (visual.bodyLength + 2 * visual.bodyRadius) * size;
 }
 
+const unit = (value) => Math.min(1, Math.max(0, value));
+
 export function deriveSchool(config, school) {
   const count = Math.max(1, Math.round(school.count));
   const desired = Math.min(
@@ -74,6 +76,8 @@ export function deriveSchool(config, school) {
     config.perception.radiusMode === 'neighbors'
       ? Math.max(rawRadius, config.perception.minNeighborRadiusFactor * length)
       : Math.max(EPSILON, school.cohesionRadius);
+  const alarmRadius = Math.max(EPSILON, school.alarmRadius);
+  const threatRadius = Math.max(EPSILON, school.threatRadius);
   return {
     id: school.id,
     count,
@@ -83,10 +87,19 @@ export function deriveSchool(config, school) {
     cohesionRadius: neighborRadius,
     alignmentRadius: Math.max(EPSILON, school.alignmentRadius),
     separationRadius: Math.max(EPSILON, school.separationRadius),
-    detectionLength:
-      neighborRadius * config.perception.detectionLengthFactor,
-    panicRadius:
-      neighborRadius * config.perception.detectionLengthFactor,
+    alarmRadius: Math.max(EPSILON, school.alarmRadius),
+    relayRadius: Math.max(0, school.relayRadius),
+    threatRadius: Math.max(EPSILON, school.threatRadius),
+    startleRadius: Math.max(0, school.startleRadius),
+    releaseRadius: Math.max(0, school.releaseRadius),
+    huntSenseRadius: Math.max(EPSILON, school.huntSenseRadius),
+    lockRadius: Math.max(EPSILON, school.lockRadius),
+    signalRadius: Math.max(EPSILON, school.signalRadius),
+    // The engine compares levels that fall linearly from 1 at contact to 0 at
+    // the outer radius, so each inner radius becomes the level at its edge.
+    relayLevel: unit(1 - Math.max(0, school.relayRadius) / alarmRadius),
+    startleLevel: unit(1 - Math.max(0, school.startleRadius) / threatRadius),
+    releaseLevel: unit(1 - Math.max(0, school.releaseRadius) / threatRadius),
   };
 }
 
@@ -102,8 +115,15 @@ export function deriveExperiment(config) {
       value.cohesionRadius,
       value.alignmentRadius,
       value.separationRadius,
-      value.detectionLength
+      value.alarmRadius,
+      value.threatRadius,
+      value.lockRadius,
+      value.signalRadius
     );
+    // The hunting sense radius is left out on purpose: it is several cells
+    // wide, and cells that big would make every pair test slower. Prey beyond
+    // the neighboring cells are not sensed, so the sense radius reaches only
+    // as far as the cells do.
   }
   for (let a = 0; a < config.schools.length; a += 1) {
     for (let b = a + 1; b < config.schools.length; b += 1) {
@@ -145,16 +165,12 @@ export function effectiveTurnSpeed(config, school) {
   );
 }
 
-export function effectiveMaxSpeed(config, school, state = 'cruise') {
-  const sustainedScale = sustainedSpeedScale(config, school);
-  const sustainedMax = school.maxSpeed * sustainedScale;
-  if (state === 'pursuit' || state === 'burst') {
-    return sustainedMax * config.locomotion.burstFactor;
-  }
-  if (state === 'evade') {
-    return sustainedMax * config.locomotion.panicSpeedFactor;
-  }
-  return sustainedMax;
+// One top speed in every state. Sprinting and panic used to raise it (burstFactor
+// 1.35, panicSpeedFactor 1.15), but steering aims at this speed, so no fish ever
+// asked for more: changing either factor left a run bit-identical (measured
+// 2026-11). Both were removed rather than made to work.
+export function effectiveMaxSpeed(config, school) {
+  return school.maxSpeed * sustainedSpeedScale(config, school);
 }
 
 /**

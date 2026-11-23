@@ -30,9 +30,7 @@ function smallSimulation(mode = 'steady', seed = 1001, withScene = false) {
 }
 
 function burstRadiusOf(simulation, index) {
-  const detection =
-    simulation.derived.schools[simulation.schoolIds[index]].detectionLength;
-  return detection * simulation.config.relations.burstRadiusFactor;
+  return simulation.derived.schools[simulation.schoolIds[index]].lockRadius;
 }
 
 function place(simulation, index, x, y = 0, z = 0) {
@@ -181,12 +179,9 @@ test('predation uses broad prey cohesion before the smaller burst layer', () => 
   const simulation = smallSimulation();
   const prey = 0;
   const predator = simulation.schoolRanges[1].start;
-  const detection =
-    simulation.derived.schools[simulation.schoolIds[predator]]
-      .detectionLength;
-  const burstRadius =
-    detection * simulation.config.relations.burstRadiusFactor;
-  const distance = (detection + burstRadius) / 2;
+  const radii = simulation.derived.schools[simulation.schoolIds[predator]];
+  // Between the lock radius and the sense radius: sensed, not locked.
+  const distance = (radii.lockRadius + radii.huntSenseRadius) / 2;
   simulation.positions.fill(0);
   simulation.positions[prey * 3] = distance;
   simulation.velocities[predator * 3] = 1;
@@ -209,7 +204,9 @@ test('predators outside local hunt radius remain ordinary boids', () => {
   simulation.config.locomotion.wanderWeight = 0;
   // Keep school-sense from reaching across the staged gap; this test isolates
   // the local burst/pursuit layer, not the long-range school approach layer.
-  simulation.config.relations.schoolSenseFactor = 1;
+  for (const school of simulation.config.schools) {
+    school.huntSenseRadius = school.cohesionRadius * 0.511;
+  }
   simulation.config.relations.pursuitWeight = 0;
   simulation.config.relations.burstWeight = 0;
   for (const school of simulation.config.schools) {

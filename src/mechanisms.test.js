@@ -10,8 +10,13 @@ test('parameters map to their mechanism for any school index', () => {
   assert.equal(mechanismFor('perception.radiusMode'), 'cohesion');
   assert.equal(mechanismFor('locomotion.recenterDelay'), 'walls');
   assert.equal(mechanismFor('schools.0.count'), null);
-  assert.equal(mechanismFor('relations.signalRadiusFactor'), 'emergency');
-  assert.equal(mechanismFor('relations.signalThreshold'), 'alarm');
+  assert.equal(mechanismFor('schools.0.signalRadius'), 'emergency');
+  assert.equal(mechanismFor('schools.1.alarmRadius'), 'alarm');
+  assert.equal(mechanismFor('schools.1.threatRadius'), 'flee');
+  assert.equal(mechanismFor('schools.2.lockRadius'), 'hunting');
+  assert.equal(mechanismFor('relations.signalThreshold'), 'emergency');
+  assert.equal(mechanismFor('schools.0.relayRadius'), 'alarm');
+  assert.equal(mechanismFor('schools.0.startleRadius'), 'flee');
   assert.equal(mechanismFor('relations.panicScatterEnter'), 'scatter');
   assert.equal(mechanismFor('relations.panicRiseRate'), 'flee');
   assert.equal(mechanismFor('ecology.desperationSpeedBoost'), 'desperation');

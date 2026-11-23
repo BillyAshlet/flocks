@@ -30,6 +30,34 @@ function school({
     separationRadius: radii.separation,
     alignmentRadius: radii.alignment,
     cohesionRadius: radii.cohesion,
+    // Panic and hunting radii, also one set per species. Until 2026-11 they
+    // were multiples of other radii: the alarm pulse carried as far as the
+    // cohesion radius, threat and hunting reach were 0.511 of it (hunting
+    // sense 5 times that, the lock 0.75 times), and the copied-heading signal
+    // was 0.8 of the alignment radius. Changing how far a fish moves toward its
+    // school also changed how far it noticed a hunter. The defaults are the
+    // values those multiples gave, so the split changed no behavior.
+    alarmRadius: radii.cohesion,
+    // A fresh pulse is passed on by neighbors within the relay radius; out to
+    // the alarm radius it is heard but too weak to pass on. This was a
+    // threshold of 0.35 on the heard pulse, which is 0.65 of the alarm radius.
+    relayRadius: radii.cohesion * 0.65,
+    threatRadius: radii.cohesion * 0.511,
+    // Within the startle radius a fish panics fully and sends a pulse; it calms
+    // only once the hunter is back beyond the release radius. Two radii, so a
+    // hunter hovering at one edge does not switch the fish on and off. These
+    // were thresholds on the threat level (0.55 on, 0.25 off), which are 0.45
+    // and 0.75 of the threat radius.
+    startleRadius: radii.cohesion * 0.511 * 0.45,
+    releaseRadius: radii.cohesion * 0.511 * 0.75,
+    // Hunting: steer toward the centroid of prey within the sense radius, pick
+    // one fish within the lock radius. A sense radius several times the threat
+    // radius lets predators approach smoothly from afar instead of lunging at
+    // close range; much larger and it covers the tank, predators always know
+    // where prey is, and the smooth approach is lost.
+    huntSenseRadius: radii.cohesion * 0.511 * 5,
+    lockRadius: radii.cohesion * 0.511 * 0.75,
+    signalRadius: radii.alignment * 0.8,
     // Number of pods this school is split into (used when spawnMode is 'pods').
     // Fish see each other within a pod but not across pods; merging and
     // splitting afterwards is left to the boids rules.
@@ -140,7 +168,6 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     radiusMode: 'fixed',
     // Floor on the computed cohesion radius, in body lengths ('neighbors' only).
     minNeighborRadiusFactor: 3,
-    detectionLengthFactor: 0.511,
     // The view cone gates only alignment and cohesion; separation stays
     // omnidirectional (lateral line). As the original notes, a forward cone
     // breaks pairwise symmetry, so heading changes have to propagate through the
@@ -170,22 +197,14 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     KMax: 2.5,
     hysteresis: 0.1,
     pursuitWeight: 1.05,
-    burstRadiusFactor: 0.75,
     burstWeight: 2.2,
     // Give up on a chase when no new closest distance is reached within this many
-    // seconds, and do not pick that fish again until it leaves burstRadius.
+    // seconds, and do not pick that fish again until it leaves the lock radius.
     giveUpSeconds: 2,
     // Tie band for choosing a target: two fish whose distances differ by less than
     // this fraction of the farther one count as equally near, and the one more on
     // the way wins. While chasing, a new candidate must beat this band to switch.
     targetTieTolerance: 0.1,
-    // Sensing radius of the first layer (steering toward the prey school's
-    // centroid) = detectionLength × this. Around 6 lets predators approach
-    // smoothly from afar instead of lunging at close range. Raising the large
-    // school's targetNeighbors also raised detectionLength, so the factor had to
-    // come down: otherwise the radius exceeds the tank under the performance
-    // preset, predators always know where prey is, and the smooth approach is lost.
-    schoolSenseFactor: 5,
     evadeWeight: 1.3,
     // Escape force x (1 + evadePanicBoost x panic).
     evadePanicBoost: 1,
@@ -193,16 +212,17 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     panicRiseRate: 4.5,
     panicDecayRate: 1.35,
     // Panic pulse and latch parameters.
-    directOn: 0.55,        // Threshold at which a direct threat latches on
-    directOff: 0.25,       // Release threshold (hysteresis against flicker)
     holdTime: 0.5,         // How long panic stays pinned at full after a scare; scattering depends on it
     refractoryTime: 1.4,   // Refractory period, so a pulse cannot echo through the school forever
     signalDecayTime: 0.35, // Exponential decay time constant of the alarm pulse
+    // The panic a fish needs before it broadcasts its heading (tier 6's
+    // emergency alignment). It used to gate the alarm pulse as well; the
+    // pulse now has each school's relay radius.
+    signalThreshold: 0.35,
     // Emergency alignment: the panic heading travels on its own channel, not
     // through the normal alignment average; otherwise twenty calm neighbours
-    // would dilute the one fish that saw the danger.
-    signalRadiusFactor: 0.8,
-    signalThreshold: 0.35,
+    // would dilute the one fish that saw the danger. Its reach is each school's
+    // signalRadius.
     // Detail switch (tier 6): the emergency heading channel together with its
     // source and receiver gains. Off: panic still spreads, but neighbours do
     // not copy the frightened fish's heading.
@@ -245,8 +265,6 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     panicScatterExit: 0.45,
   },
   locomotion: {
-    burstFactor: 1.35,
-    panicSpeedFactor: 1.15,
     // Sprinting stiffens the body and limits turning, so fish overshoot. This is
     // the line between moving like a fish and moving like a particle.
     burstTurnFactor: 0.4,
@@ -715,13 +733,6 @@ const scalarEntries = [
   entry('perception.radiusMode', '感知', 'cohesion radius from', 'reset', {
     options: { 'radius as set': 'fixed', 'target neighbors': 'neighbors' },
   }),
-  entry(
-    'perception.detectionLengthFactor',
-    '感知',
-    'hunt / panic radius × cohesion',
-    'live',
-    { min: 0.1, max: 2, step: 0.01 }
-  ),
   entry('perception.fovDegrees', '感知', '视锥角度', 'live', {
     min: 60,
     max: 360,
@@ -774,13 +785,6 @@ const scalarEntries = [
     max: 4,
     step: 0.05,
   }),
-  entry(
-    'relations.burstRadiusFactor',
-    '关系',
-    'burst radius × 大范围',
-    'live',
-    { min: 0.05, max: 1, step: 0.01 }
-  ),
   entry('relations.burstWeight', '关系', 'burst weight', 'live', {
     min: 0,
     max: 20,
@@ -813,11 +817,6 @@ const scalarEntries = [
     max: 10,
     step: 0.05,
   }),
-  entry('relations.schoolSenseFactor', '关系', '群体感知 ×', 'live', {
-    min: 1,
-    max: 12,
-    step: 0.25,
-  }),
   entry('relations.giveUpSeconds', '关系', 'give up after (s)', 'live', {
     min: 0.1,
     max: 10,
@@ -828,25 +827,7 @@ const scalarEntries = [
     max: 0.5,
     step: 0.01,
   }),
-  entry('relations.signalRadiusFactor', '关系', '应急信号半径 ×', 'live', {
-    min: 0.1,
-    max: 3,
-    step: 0.05,
-  }),
-  // Named "alarm", not "emergency": from tier 4 this threshold gates the
-  // panic pulse a fish hears, long before emergency alignment exists at tier 6
-  // (where it also gates which senders count as panicked).
-  entry('relations.signalThreshold', '关系', '警报信号阈值', 'live', {
-    min: 0,
-    max: 1,
-    step: 0.01,
-  }),
-  entry('relations.directOn', '关系', '直接威胁闩上', 'live', {
-    min: 0,
-    max: 1,
-    step: 0.01,
-  }),
-  entry('relations.directOff', '关系', '直接威胁松开', 'live', {
+  entry('relations.signalThreshold', '关系', 'heading signal threshold', 'live', {
     min: 0,
     max: 1,
     step: 0.01,
@@ -938,18 +919,6 @@ const scalarEntries = [
     max: 6,
     step: 0.05,
   }),
-  entry('locomotion.burstFactor', '运动', 'pursuit burst ×', 'live', {
-    min: 1,
-    max: 3,
-    step: 0.01,
-  }),
-  entry(
-    'locomotion.panicSpeedFactor',
-    '运动',
-    'panic speed ×',
-    'live',
-    { min: 1, max: 3, step: 0.01 }
-  ),
   entry('locomotion.maxForce', '运动', 'max steering', 'live', {
     min: 0.05,
     max: 10,
@@ -1533,6 +1502,46 @@ function schoolEntries(config) {
         max: 2,
         step: 0.005,
       }),
+      entry(`${p}.alarmRadius`, group, 'alarm radius', 'live', {
+        min: 0.01,
+        max: 2,
+        step: 0.005,
+      }),
+      entry(`${p}.relayRadius`, group, 'relay radius', 'live', {
+        min: 0,
+        max: 2,
+        step: 0.005,
+      }),
+      entry(`${p}.threatRadius`, group, 'threat radius', 'live', {
+        min: 0.01,
+        max: 2,
+        step: 0.005,
+      }),
+      entry(`${p}.startleRadius`, group, 'startle radius', 'live', {
+        min: 0,
+        max: 2,
+        step: 0.005,
+      }),
+      entry(`${p}.releaseRadius`, group, 'release radius', 'live', {
+        min: 0,
+        max: 2,
+        step: 0.005,
+      }),
+      entry(`${p}.huntSenseRadius`, group, 'prey sensing radius', 'live', {
+        min: 0.01,
+        max: 4,
+        step: 0.01,
+      }),
+      entry(`${p}.lockRadius`, group, 'lock radius', 'live', {
+        min: 0.01,
+        max: 2,
+        step: 0.005,
+      }),
+      entry(`${p}.signalRadius`, group, 'heading signal radius', 'live', {
+        min: 0.01,
+        max: 2,
+        step: 0.005,
+      }),
       entry(`${p}.cruiseSpeed`, group, 'cruise speed', 'live', {
         min: 0.01,
         max: 2,
@@ -1728,12 +1737,6 @@ export function validateConfig(candidate) {
     ) {
       errors.push(`${id}: holeDiameter must be smaller than the panel width and height`);
     }
-  }
-  if (
-    candidate.locomotion?.burstFactor <=
-    candidate.locomotion?.panicSpeedFactor
-  ) {
-    warnings.push('burstFactor ≤ panicSpeedFactor: predators may never close the distance');
   }
   return { valid: errors.length === 0, errors, warnings };
 }

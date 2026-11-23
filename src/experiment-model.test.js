@@ -31,14 +31,10 @@ test('radii computed from target neighbors follow the aquarium density', () => {
   // cohesionRadius (0.853) was below the mean spacing at random spawn (1.090),
   // so it could not sense any schoolmate from the first frame.
   assert.ok(Math.abs(derived.schools[2].neighborRadius - 0.918) < 0.002);
-  // detectionLengthFactor is aligned to classic boids (~0.511 of neighbor radius).
-  assert.ok(Math.abs(derived.schools[0].detectionLength - 0.3208) < 0.002);
-  assert.ok(Math.abs(derived.schools[1].detectionLength - 0.4042) < 0.002);
-  assert.ok(Math.abs(derived.schools[2].detectionLength - 0.4691) < 0.002);
-  assert.equal(
-    derived.schools[0].panicRadius,
-    derived.schools[0].detectionLength
-  );
+  // Threat radii are set per species (they were 0.511 of the cohesion radius).
+  assert.ok(Math.abs(derived.schools[0].threatRadius - 0.3208) < 0.002);
+  assert.ok(Math.abs(derived.schools[1].threatRadius - 0.4042) < 0.002);
+  assert.ok(Math.abs(derived.schools[2].threatRadius - 0.4691) < 0.002);
 });
 
 test('set radii are the defaults and equal what target neighbors gives', () => {
@@ -214,22 +210,13 @@ test('main project derives predator and prey roles from live body size', () => {
   );
 });
 
-test('burst, panic speed and visual capture distance are derived', () => {
+test('top speed and visual capture distance are derived', () => {
   const config = createDefaultConfig();
   const [small, medium] = config.schools;
-  // Trait coupling scales the sustained top speed by body size; burst and
-  // panic multiply that scaled speed.
+  // Trait coupling scales the top speed by body size; no state raises it.
   assert.equal(
-    effectiveMaxSpeed(config, medium, 'pursuit'),
-    medium.maxSpeed *
-      sustainedSpeedScale(config, medium) *
-      config.locomotion.burstFactor
-  );
-  assert.equal(
-    effectiveMaxSpeed(config, small, 'evade'),
-    small.maxSpeed *
-      sustainedSpeedScale(config, small) *
-      config.locomotion.panicSpeedFactor
+    effectiveMaxSpeed(config, medium),
+    medium.maxSpeed * sustainedSpeedScale(config, medium)
   );
   assert.equal(
     captureRadius(config, medium, small),
@@ -309,21 +296,17 @@ test('school metabolism multiplier scales basal and burst drain together', () =>
       1e-12
   );
 });
-test('trait coupling penalizes sustained speed and turning while preserving burst state', () => {
+test('trait coupling penalizes sustained speed and turning', () => {
   const config = createDefaultConfig();
   config.traits.enabled = true;
   const small = config.schools[0];
   const large = config.schools[2];
   assert.ok(
-    effectiveMaxSpeed(config, large, 'cruise') <
-      effectiveMaxSpeed(config, small, 'cruise')
+    effectiveMaxSpeed(config, large) <
+      effectiveMaxSpeed(config, small)
   );
   assert.ok(
     effectiveTurnSpeed(config, large) <
       effectiveTurnSpeed(config, small)
-  );
-  assert.ok(
-    effectiveMaxSpeed(config, large, 'burst') >
-      effectiveMaxSpeed(config, large, 'cruise')
   );
 });

@@ -17,8 +17,7 @@ import { MECHANISMS } from './mechanisms.js';
  * key -> the panel rows that switch it (global `paths`, per-school `fields`)
  * and its color. `gateFields` are extra rows that make a tier offer the
  * visual. `requires` rows must also be
- * shown: the threat radius shares its factor with hunting, but only means
- * something once prey react (tier 4).
+ * shown: the threat radius only means something once prey react (tier 4).
  */
 export const VISUALS = {
   separation: {
@@ -63,23 +62,45 @@ export const VISUALS = {
   farSense: {
     label: 'prey sensing radius',
     color: MECHANISMS.hunting.color,
-    paths: ['relations.schoolSenseFactor', 'perception.detectionLengthFactor'],
+    fields: ['huntSenseRadius'],
   },
   nearLock: {
     label: 'target lock radius and current target',
     color: MECHANISMS.hunting.color,
-    paths: ['relations.burstRadiusFactor', 'perception.detectionLengthFactor'],
+    fields: ['lockRadius'],
   },
   threat: {
     label: 'threat radius',
     color: MECHANISMS.flee.color,
-    paths: ['perception.detectionLengthFactor'],
+    fields: ['threatRadius'],
     requires: ['relations.evadeWeight'],
   },
+  startle: {
+    label: 'startle radius',
+    color: MECHANISMS.flee.color,
+    fields: ['startleRadius'],
+    requires: ['relations.evadeWeight'],
+  },
+  release: {
+    label: 'release radius',
+    color: MECHANISMS.flee.color,
+    fields: ['releaseRadius'],
+    requires: ['relations.evadeWeight'],
+  },
+  alarm: {
+    label: 'alarm radius',
+    color: MECHANISMS.alarm.color,
+    fields: ['alarmRadius'],
+  },
+  relay: {
+    label: 'relay radius',
+    color: MECHANISMS.alarm.color,
+    fields: ['relayRadius'],
+  },
   signal: {
-    label: 'alarm signal radius',
+    label: 'heading signal radius',
     color: MECHANISMS.emergency.color,
-    paths: ['relations.signalRadiusFactor'],
+    fields: ['signalRadius'],
   },
 };
 
@@ -192,6 +213,10 @@ class SchoolOverlay {
     this.targetLine = line(VISUALS.nearLock.color);
 
     this.threat = wireSphere(VISUALS.threat.color, 0.3);
+    this.startle = wireSphere(VISUALS.startle.color, 0.5);
+    this.release = wireSphere(VISUALS.release.color, 0.2);
+    this.alarm = wireSphere(VISUALS.alarm.color, 0.25);
+    this.relay = wireSphere(VISUALS.relay.color, 0.5);
     this.signal = wireSphere(VISUALS.signal.color, 0.25);
 
     this.group.add(
@@ -205,6 +230,10 @@ class SchoolOverlay {
       this.farSense,
       this.nearLock,
       this.threat,
+      this.startle,
+      this.release,
+      this.alarm,
+      this.relay,
       this.signal
     );
     parent.add(this.group, this.targetLine);
@@ -333,12 +362,12 @@ class SchoolOverlay {
     radius(
       this.farSense,
       layers.farSense && predation,
-      derived.detectionLength * relations.schoolSenseFactor
+      derived.huntSenseRadius
     );
     radius(
       this.nearLock,
       layers.nearLock && predation,
-      derived.detectionLength * relations.burstRadiusFactor
+      derived.lockRadius
     );
     const target =
       layers.nearLock && predation ? simulation.pursuitTargets?.[index] ?? -1 : -1;
@@ -356,13 +385,17 @@ class SchoolOverlay {
       position.needsUpdate = true;
     }
 
-    radius(this.threat, layers.threat && predation, derived.panicRadius);
+    radius(this.threat, layers.threat && predation, derived.threatRadius);
+    radius(this.startle, layers.startle && predation, derived.startleRadius);
+    radius(this.release, layers.release && predation, derived.releaseRadius);
+    radius(this.alarm, layers.alarm && predation, derived.alarmRadius);
+    radius(this.relay, layers.relay && predation, derived.relayRadius);
     // The signal radius belongs to emergency alignment; without it there is
     // nothing to draw.
     radius(
       this.signal,
       layers.signal && predation && relations.emergencyAlignment !== false,
-      derived.alignmentRadius * relations.signalRadiusFactor
+      derived.signalRadius
     );
   }
 }

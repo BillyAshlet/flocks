@@ -68,11 +68,7 @@ test('each school anchors its own overlay and draws only the visuals switched on
     a.cohesion.scale.x,
     simulation.derived.schools[0].cohesionRadius
   );
-  // Far sense is detection x schoolSenseFactor, not detection alone.
-  assert.equal(
-    b.farSense.scale.x,
-    simulation.derived.schools[1].detectionLength * config.relations.schoolSenseFactor
-  );
+  assert.equal(b.farSense.scale.x, simulation.derived.schools[1].huntSenseRadius);
 });
 
 test('the selected fish becomes the anchor of its school; a dead anchor moves on', () => {
@@ -137,11 +133,11 @@ test('look-ahead ray is faint when clear and cut at a hit; the turn arrow shows 
 test('panel rows map to the visuals they shape', () => {
   assert.deepEqual(visualsForField('targetNeighbors'), ['cohesion']);
   assert.deepEqual(visualsForPath('perception.fovDegrees'), ['blindCone']);
-  assert.deepEqual(visualsForPath('perception.detectionLengthFactor'), [
-    'farSense',
-    'nearLock',
-    'threat',
-  ]);
+  assert.deepEqual(visualsForField('huntSenseRadius'), ['farSense']);
+  assert.deepEqual(visualsForField('lockRadius'), ['nearLock']);
+  assert.deepEqual(visualsForField('threatRadius'), ['threat']);
+  assert.deepEqual(visualsForField('alarmRadius'), ['alarm']);
+  assert.deepEqual(visualsForField('signalRadius'), ['signal']);
   assert.deepEqual(visualsForPath('relations.k'), []);
 });
 
@@ -152,8 +148,8 @@ test('tiers offer visuals together with the rows that switch them', () => {
   assert.deepEqual(offered(1), reynolds);
   assert.deepEqual(offered(2), reynolds);
   assert.deepEqual(offered(3), [...reynolds, 'farSense', 'nearLock']);
-  // The threat radius waits for prey to react; the alarm signal radius
-  // belongs to emergency alignment (tier 6).
+  // The threat and alarm radii wait for prey to react; the heading signal
+  // radius belongs to emergency alignment (tier 6).
   assert.deepEqual(offered(4), [
     'separation',
     'alignment',
@@ -163,6 +159,9 @@ test('tiers offer visuals together with the rows that switch them', () => {
     'farSense',
     'nearLock',
     'threat',
+    'startle',
+    'alarm',
+    'relay',
   ]);
   assert.deepEqual(offered(6), VISUAL_KEYS);
 });

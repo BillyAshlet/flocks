@@ -27,11 +27,11 @@ test('schools can be added and removed from tier 2 on', () => {
   );
 });
 
-test('tier 4 introduces only the six core panic knobs; the finer ones wait for tier 6', () => {
+test('tier 4 introduces only the core panic knobs; the finer ones wait for tier 6', () => {
+  // Global knobs only; the panic radii are per species.
   const core = [
     'perception.fovDegrees',
     'relations.evadeWeight',
-    'relations.signalThreshold',
     'relations.refractoryTime',
     'relations.panicRiseRate',
     'relations.panicDecayRate',
@@ -39,15 +39,13 @@ test('tier 4 introduces only the six core panic knobs; the finer ones wait for t
   const fine = [
     'relations.evadePanicBoost',
     'relations.evadeLateralWeight',
-    'relations.directOn',
-    'relations.directOff',
+    'relations.signalThreshold',
     'relations.holdTime',
     'relations.signalDecayTime',
     'relations.escapePredictionTime',
     'relations.cohesionDrop',
     'relations.panicTurnBoost',
     'relations.panicMinTrigger',
-    'locomotion.panicSpeedFactor',
   ];
   const scope = tierPanelScope(4);
   const introduced = createParameterRegistry(tierConfig(4))
@@ -128,7 +126,6 @@ test('tiers 1 to 5 mark everything they add; tier 6 marks its core and folds the
     'relations.emergencyAlignmentWeight',
     'relations.panicScatterEnter',
     'relations.scatterLatch',
-    'relations.signalRadiusFactor',
   ]);
   const scope = tierPanelScope(6);
   assert.equal(scope.isDetailGlobal({ path: 'relations.holdTime' }), true);

@@ -20,6 +20,7 @@ import {
 } from './school-visualizer.js';
 import { panelGroup, parameterCategory } from './parameter-categories.js';
 import { mechanismFor, MECHANISMS } from './mechanisms.js';
+import { createTurnFigure } from './turn-figure.js';
 
 // The read-only "actual radius" rows switch the same spheres as their factors.
 const VISUAL_FOR_DERIVED_RADIUS = {
@@ -85,6 +86,8 @@ const PROJECTS = {
   },
 };
 
+const HUNTING_FIELDS = new Set(['huntSenseRadius', 'lockRadius']);
+
 // Every section starts closed; see the folder rules in createExperimentDebug.
 export const SCHOOL_SECTIONS = [
   {
@@ -117,6 +120,23 @@ export const SCHOOL_SECTIONS = [
     fields: ['cohesionRadius', 'targetNeighbors', 'cohesionWeight'],
     derivedRadius: 'cohesionRadius',
     globalPaths: ['perception.radiusMode'],
+  },
+  // Panic and hunting radii, per species like the three above. Each folder
+  // shows only once its tier has the mechanism.
+  {
+    title: '捕猎 · Hunting',
+    fields: ['huntSenseRadius', 'lockRadius'],
+  },
+  {
+    title: '恐慌 · Panic',
+    fields: [
+      'threatRadius',
+      'startleRadius',
+      'releaseRadius',
+      'alarmRadius',
+      'relayRadius',
+      'signalRadius',
+    ],
   },
   {
     title: '出生布局',
@@ -198,6 +218,7 @@ export function createExperimentDebug({
   let pane = null;
   // The open school editor, so a color edit can retint it without a rebuild.
   let schoolEditorElement = null;
+  let turnFigure = null;
   let selectedSchoolIndex = 0;
   let roleState = null;
   let roleBindings = [];
@@ -670,6 +691,11 @@ export function createExperimentDebug({
           if (globalSpec) bindSpec(folder, globalSpec);
         }
       }
+      if (section.fields.includes('turnSpeed') && controller.panelScope?.showTurnFigure) {
+        turnFigure = createTurnFigure();
+        turnFigure.update(controller.stage);
+        folder.element.querySelector('.tp-fldv_c').append(turnFigure.element);
+      }
     }
   }
 
@@ -836,10 +862,29 @@ export function createExperimentDebug({
     targetRow = null;
   }
 
+  // Hunting radii only mean something on a school that hunts. When the school
+  // being edited hunts no one (at tiers 3 and 4 the first school is the prey),
+  // a click on one of them switches the editor to the first school that does.
+  function huntingSchoolIndex() {
+    const matrix = simulation.metrics().relationMatrix ?? [];
+    if (matrix[selectedSchoolIndex]?.includes('pursuit')) return selectedSchoolIndex;
+    const index = matrix.findIndex((row) => row.includes('pursuit'));
+    return index >= 0 ? index : selectedSchoolIndex;
+  }
+
   // Opens the folder holding a parameter and scrolls it into view. A school
-  // field (`schools.*.x`) means the school being edited. Returns false when
-  // this tier's panel does not show the parameter.
+  // field (`schools.*.x`) means the school being edited, except a hunting
+  // radius (see huntingSchoolIndex). Returns false when this tier's panel does
+  // not show the parameter.
   function revealParameter(path) {
+    const field = /^schools\.\*\.(.+)$/.exec(path)?.[1];
+    if (HUNTING_FIELDS.has(field)) {
+      const hunter = huntingSchoolIndex();
+      if (hunter !== selectedSchoolIndex) {
+        selectedSchoolIndex = hunter;
+        rebuildPane();
+      }
+    }
     const concrete = path.replace(/^schools\.\*\./, `schools.${selectedSchoolIndex}.`);
     const row = rowsByPath.get(concrete);
     if (!row?.isConnected) return false;
@@ -1002,6 +1047,7 @@ export function createExperimentDebug({
     leafFolders = [];
     rowsByPath = new Map();
     targetRow = null;
+    turnFigure = null;
     const scope = controller.panelScope;
     if (!scope) addProjectSwitcher();
     const meta = projectMeta();
@@ -1038,7 +1084,7 @@ export function createExperimentDebug({
       .filter(Boolean)
       .join(' · ');
     roleState.derived =
-      `size ${school.size.toFixed(2)} · hunt/panic ${school.detectionLength.toFixed(3)} · burst ${school.burstRadius.toFixed(3)}`;
+      `size ${school.size.toFixed(2)} · threat ${school.threatRadius.toFixed(3)} · lock ${school.lockRadius.toFixed(3)}`;
     boidState.separationRadius =
       school.separationRadius.toFixed(3);
     boidState.alignmentRadius =
@@ -1075,6 +1121,7 @@ export function createExperimentDebug({
     }
     stateLabel.textContent = stateText;
     updateSelectedSchool(metrics);
+    turnFigure?.update(controller.stage);
     const matrix = metrics.relationMatrix
       .map(
         (row, index) =>

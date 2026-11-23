@@ -342,6 +342,52 @@
         overflow-x: auto;
         overflow-y: hidden;
       }
+      #paper .neighbor-figure {
+        margin: 4px 0 18px;
+        color: var(--ink);
+      }
+      #paper .neighbor-figure svg {
+        display: block;
+        width: 100%;
+        max-width: 360px;
+        height: auto;
+        margin: 0 auto;
+        touch-action: none;
+      }
+      #paper .neighbor-figure .layer-toggles {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      #paper .neighbor-figure .layer-toggles button {
+        padding: 3px 10px;
+        border: 1.5px solid var(--mech-color);
+        border-radius: 999px;
+        background: transparent;
+        color: var(--mech-color);
+        font: 600 12px var(--sans);
+        cursor: pointer;
+      }
+      #paper .neighbor-figure .layer-toggles button[aria-pressed='true'] {
+        background: var(--mech-color);
+        color: var(--paper);
+      }
+      #paper .neighbor-figure figcaption p {
+        margin: 0 0 4px;
+      }
+      #paper .neighbor-figure figcaption p.hint {
+        font-style: italic;
+      }
+      #paper .neighbor-figure .neighbor-handle {
+        cursor: grab;
+      }
+      #paper .neighbor-figure figcaption {
+        margin-top: 6px;
+        color: var(--muted);
+        font: 12.5px/1.45 var(--sans);
+      }
       #paper .katex {
         font-size: 1em;
       }
@@ -1000,6 +1046,41 @@
       #panel-holder .tp-fldv.school-editor > .tp-fldv_c {
         box-shadow: inset 5px 0 0 color-mix(in srgb, var(--school-color) 60%, transparent);
         background: color-mix(in srgb, var(--school-color) 16%, var(--panel));
+      }
+      /* Beside the speed and turning sliders: each species' tightest circle. */
+      #panel-holder .turn-figure {
+        margin: 8px 10px 10px;
+        color: var(--ink);
+        font: 11px/1.45 var(--sans);
+      }
+      #panel-holder .turn-figure svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        background: var(--panel);
+      }
+      #panel-holder .turn-figure table {
+        width: 100%;
+        margin: 6px 0;
+        border-collapse: collapse;
+        font-variant-numeric: tabular-nums;
+      }
+      #panel-holder .turn-figure th,
+      #panel-holder .turn-figure td {
+        padding: 2px 4px 2px 0;
+        font-weight: 400;
+        text-align: right;
+      }
+      #panel-holder .turn-figure th {
+        color: var(--muted);
+      }
+      #panel-holder .turn-figure td:first-child,
+      #panel-holder .turn-figure th:first-child {
+        font-weight: 600;
+        text-align: left;
+      }
+      #panel-holder .turn-figure figcaption {
+        color: var(--muted);
       }
       /* A folder holding what this tier adds takes its mechanism's color. */
       #panel-holder .tp-fldv.has-mech > .tp-fldv_b {

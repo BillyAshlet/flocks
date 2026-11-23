@@ -15,6 +15,7 @@ import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { CHAPTERS } from './chapters.js';
 import { MECHANISMS, mechanismFor } from './mechanisms.js';
+import { createNeighborFigure } from './neighbor-figure.js';
 import { TIER_TEXT } from './tier-text.js';
 
 const TRUST_SLIDER_LINKS = ({ command }) => command === '\\htmlData';
@@ -103,6 +104,9 @@ export function renderPaper(container, tier, tierCount, { onParameter, getState,
   const pendingDisplay = [];
   const dynamicFormulas = [];
   const liveValues = [];
+  // Figures a section asks for by name, fed the running state by update().
+  const figures = [];
+  const FIGURES = { neighbors: createNeighborFigure };
 
   let activeParam = null;
   function colorSymbols(node) {
@@ -204,6 +208,11 @@ export function renderPaper(container, tier, tierCount, { onParameter, getState,
       fragment.append(element('h3', '', section.title));
       for (const source of section.text ?? []) fragment.append(paragraph(source));
       for (const source of section.formulas ?? []) fragment.append(formula(source));
+      if (FIGURES[section.figure]) {
+        const figure = FIGURES[section.figure]();
+        figures.push(figure);
+        fragment.append(figure.element);
+      }
       if (section.where) fragment.append(whereTable(section.where));
       if (section.live) fragment.append(liveLine(section.live));
       if (section.note) fragment.append(paragraph(section.note, 'note'));
@@ -287,6 +296,7 @@ export function renderPaper(container, tier, tierCount, { onParameter, getState,
     if (!symbol || !container.contains(symbol)) return;
     activeParam = symbol.dataset.param;
     colorSymbols(container);
+    for (const figure of figures) figure.highlight?.(activeParam);
     onParameter?.(symbol.dataset.param);
   };
 
@@ -307,6 +317,7 @@ export function renderPaper(container, tier, tierCount, { onParameter, getState,
         entry.last = next;
       }
     }
+    for (const figure of figures) figure.update(state);
     for (const entry of liveValues) {
       let value;
       try {
@@ -333,6 +344,7 @@ export function renderPaper(container, tier, tierCount, { onParameter, getState,
     dispose() {
       resize.disconnect();
       stopThanks?.();
+      for (const figure of figures) figure.dispose?.();
     },
   };
 }

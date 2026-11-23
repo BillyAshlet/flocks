@@ -51,12 +51,11 @@ export const MECHANISMS = {
       'relations.k',
       'relations.hysteresis',
       'relations.pursuitWeight',
-      'relations.schoolSenseFactor',
-      'relations.burstRadiusFactor',
       'relations.burstWeight',
       'relations.giveUpSeconds',
       'relations.targetTieTolerance',
-      'perception.detectionLengthFactor',
+      'schools.*.huntSenseRadius',
+      'schools.*.lockRadius',
       'capture.*',
       'locomotion.burst*',
       'locomotion.interceptLookAhead',
@@ -67,8 +66,8 @@ export const MECHANISMS = {
     color: '#6f6a68',
     paths: ['perception.fovDegrees'],
   },
-  // Listed before alarm and flee: signalRadiusFactor belongs to emergency
-  // alignment even though its name reads like the alarm pulse.
+  // Listed before alarm and flee: signalRadius belongs to emergency
+  // alignment, not to the alarm pulse.
   emergency: {
     tier: 6,
     color: '#b0577f',
@@ -76,7 +75,8 @@ export const MECHANISMS = {
       'relations.emergencyAlignment*',
       'relations.alignmentSource*',
       'relations.alignmentReceiver*',
-      'relations.signalRadiusFactor',
+      'relations.signalThreshold',
+      'schools.*.signalRadius',
     ],
   },
   scatter: {
@@ -88,8 +88,9 @@ export const MECHANISMS = {
     tier: 4,
     color: '#8a8a2c',
     paths: [
-      'relations.signalThreshold',
       'relations.refractoryTime',
+      'schools.*.alarmRadius',
+      'schools.*.relayRadius',
       'relations.signalDecayTime',
     ],
   },
@@ -99,11 +100,12 @@ export const MECHANISMS = {
     paths: [
       'relations.evade*',
       'relations.panic*',
-      'relations.direct*',
       'relations.holdTime',
       'relations.escapePredictionTime',
       'relations.cohesionDrop',
-      'locomotion.panicSpeedFactor',
+      'schools.*.threatRadius',
+      'schools.*.startleRadius',
+      'schools.*.releaseRadius',
     ],
   },
   foodWeb: {

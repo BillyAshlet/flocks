@@ -67,7 +67,9 @@ test('default project is the live size-derived aquarium', () => {
   assert.equal('globalCohesionFactor' in config.perception, false);
   assert.equal('staminaDrainRate' in config.traits, false);
   assert.equal('stalkSpeedFactor' in config.traits, false);
-  assert.equal(config.relations.burstRadiusFactor < 1, true);
+  for (const school of config.schools) {
+    assert.ok(school.lockRadius < school.huntSenseRadius, 'lock is the inner layer');
+  }
   assert.equal(
     config.relations.burstWeight > config.relations.pursuitWeight,
     true
@@ -84,7 +86,18 @@ test('default project is the live size-derived aquarium', () => {
     config.schools.map(() => [0.8, 0.45, 0.4])
   );
   assert.equal(config.locomotion.maxForce, 5.2);
-  assert.equal(config.perception.detectionLengthFactor, 0.511);
+  // The panic and hunting radii used to be multiples of the cohesion and
+  // alignment radii; their defaults keep exactly what those multiples gave.
+  for (const school of config.schools) {
+    assert.equal(school.alarmRadius, school.cohesionRadius);
+    assert.equal(school.threatRadius, school.cohesionRadius * 0.511);
+    assert.equal(school.huntSenseRadius, school.cohesionRadius * 0.511 * 5);
+    assert.equal(school.lockRadius, school.cohesionRadius * 0.511 * 0.75);
+    assert.equal(school.signalRadius, school.alignmentRadius * 0.8);
+    assert.equal(school.relayRadius, school.cohesionRadius * 0.65);
+    assert.equal(school.startleRadius, school.cohesionRadius * 0.511 * 0.45);
+    assert.equal(school.releaseRadius, school.cohesionRadius * 0.511 * 0.75);
+  }
   assert.equal(config.captureVfx.enabled, true);
   assert.deepEqual(
     config.schools.map((school) => school.metabolismMultiplier),
@@ -109,15 +122,6 @@ test('removed global cohesion fails closed during config import', () => {
     () => importConfigJson(exportConfigJson(legacy)),
     /Unregistered parameter: perception\.globalCohesionFactor/
   );
-});
-
-test('invalid predation geometry warns without partially rejecting config', () => {
-  const config = createDefaultConfig();
-  config.locomotion.burstFactor = 1.1;
-  config.locomotion.panicSpeedFactor = 1.2;
-  const result = validateConfig(config);
-  assert.equal(result.valid, true);
-  assert.match(result.warnings.join(' '), /may never close the distance/);
 });
 
 test('the prey size window upper edge (KMax) can never be dragged to or below k', () => {

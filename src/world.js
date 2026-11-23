@@ -7,7 +7,7 @@ import * as THREE from 'three';
 // at tank center, +Y up) is universal; only the numbers diverge.
 //
 // Scaling model A (ratified 2026-07-17): ONLY the tank scales. Fish
-// size, perception radii, detectionLength, wall margin are creature
+// size, perception radii, wall margin are creature
 // properties and stay fixed — the dimensionless ratios (radius vs tank
 // span, fish per volume) ARE the experiment. fishCount is the density
 // knob.

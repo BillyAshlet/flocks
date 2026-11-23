@@ -185,7 +185,7 @@ export class ExperimentSimulation {
     this.emergencyUrgency = new Float32Array(this.count);
     // Target lock. Pick the nearest prey; candidates within targetTieTolerance
     // count as tied, and ties go to the one most in line with the heading.
-    // A lock is dropped only when the target leaves burstRadius, when no new
+    // A lock is dropped only when the target leaves lockRadius, when no new
     // closest distance is reached within giveUpSeconds (the target is then
     // excluded until it leaves range once), or when a clearly nearer fish
     // appears outside the tie band. The tie band also stops flip-flopping
@@ -722,7 +722,7 @@ export class ExperimentSimulation {
     }
 
     // Emergency alignment: panicked headings travel on a separate channel.
-    const signalRadius = derived.alignmentRadius * relations.signalRadiusFactor;
+    const signalRadius = derived.signalRadius;
     const signalRadius2 = signalRadius * signalRadius;
     const emergencyOn = relations.emergencyAlignment !== false;
     const emitEmergency = (receiver, sender, canSee) => {
@@ -760,19 +760,17 @@ export class ExperimentSimulation {
       ? emitEmergency(j, i, seeJI)
       : false;
 
-    if (distance2 <= derived.cohesionRadius ** 2) {
-      this.sameNeighbors[i] += 1;
-      this.sameNeighbors[j] += 1;
-      // Startle wave: the alarm pulse and panic level spread along neighbor
-      // chains (reading last step's values). It also respects the field of
-      // view, so the wave is directional instead of spreading everywhere at
-      // once. The escape direction does not spread: fish that never saw the
-      // predator turn with the school through alignment.
+    // Startle wave: the alarm pulse and panic level spread along neighbor
+    // chains (reading last step's values), out to the alarm radius. It also
+    // respects the field of view, so the wave is directional instead of
+    // spreading everywhere at once. The escape direction does not spread: fish
+    // that never saw the predator turn with the school through alignment.
+    if (distance2 <= derived.alarmRadius ** 2) {
       if (interactionsEnabled && seeIJ) {
         // The social signal carries the alarm pulse, not the panic value: the
         // pulse decays to zero, while a continuous value would echo forever.
         const signal =
-          this.alarm[j] * (1 - Math.sqrt(distance2) / derived.cohesionRadius);
+          this.alarm[j] * (1 - Math.sqrt(distance2) / derived.alarmRadius);
         if (signal > this.heardSignal[i]) this.heardSignal[i] = signal;
         if (this.panic[j] > this.neighborPanic[i]) {
           this.neighborPanic[i] = this.panic[j];
@@ -780,12 +778,17 @@ export class ExperimentSimulation {
       }
       if (interactionsEnabled && seeJI) {
         const signalBack =
-          this.alarm[i] * (1 - Math.sqrt(distance2) / derived.cohesionRadius);
+          this.alarm[i] * (1 - Math.sqrt(distance2) / derived.alarmRadius);
         if (signalBack > this.heardSignal[j]) this.heardSignal[j] = signalBack;
         if (this.panic[i] > this.neighborPanic[j]) {
           this.neighborPanic[j] = this.panic[i];
         }
       }
+    }
+
+    if (distance2 <= derived.cohesionRadius ** 2) {
+      this.sameNeighbors[i] += 1;
+      this.sameNeighbors[j] += 1;
       // Cohesion weight: 'inverse' weights by 1/(d^2 + soft^2), a cheap
       // approximation of topological interaction (Ballerini et al.: starlings
       // track about 7 nearest neighbors regardless of distance). Each fish is
@@ -908,13 +911,11 @@ export class ExperimentSimulation {
     const targetSchool = this.schoolIds[target];
     const relation = this.relationMatrix[actorSchool][targetSchool];
     if (relation !== 'pursuit') return;
-    const actorDetection =
-      this.derived.schools[actorSchool].detectionLength;
+    const actorRadii = this.derived.schools[actorSchool];
     // Long range: cruise toward the prey school's centroid. The sense radius
-    // is several times detectionLength, so predators close in smoothly from
+    // is several times the lock radius, so predators close in smoothly from
     // afar instead of darting only once they are near.
-    const senseRadius =
-      actorDetection * this.config.relations.schoolSenseFactor;
+    const senseRadius = actorRadii.huntSenseRadius;
     if (distance2 <= senseRadius * senseRadius) {
       add3(
         this.predationSums,
@@ -926,9 +927,8 @@ export class ExperimentSimulation {
       this.predationCounts[actor] += 1;
     }
 
-    const burstRadius =
-      actorDetection * this.config.relations.burstRadiusFactor;
-    if (distance2 <= burstRadius * burstRadius) {
+    const lockRadius = actorRadii.lockRadius;
+    if (distance2 <= lockRadius * lockRadius) {
       const actorOffset = actor * 3;
       const speed = normalize3(
         this.velocities[actorOffset],
@@ -959,7 +959,7 @@ export class ExperimentSimulation {
     // directThreat belongs to the prey and is proximity-driven. It does
     // not care whether this predator won target selection or is cooling down.
     const preyDetection =
-      this.derived.schools[targetSchool].panicRadius;
+      this.derived.schools[targetSchool].threatRadius;
     if (distance2 <= preyDetection * preyDetection) {
       this.threatCounts[target] += 1;
       // Distance falloff: without it, every fish in a small tank would sit
@@ -1251,10 +1251,8 @@ export class ExperimentSimulation {
 
   _resolveLock(index, dt) {
     const relations = this.config.relations;
-    const detection =
-      this.derived.schools[this.schoolIds[index]].detectionLength;
-    const burstRadius = detection * relations.burstRadiusFactor;
-    const range2 = burstRadius * burstRadius;
+    const lockRadius = this.derived.schools[this.schoolIds[index]].lockRadius;
+    const range2 = lockRadius * lockRadius;
 
     // A given-up target stops being excluded once it dies or leaves range.
     const excluded = this.excludedTargets[index];
@@ -1270,7 +1268,7 @@ export class ExperimentSimulation {
     let previousDistance2 = Infinity;
     if (previous >= 0 && this.alive[previous]) {
       previousDistance2 = this._distance2(index, previous);
-      // Leaving burstRadius drops the lock.
+      // Leaving the lock radius drops the lock.
       if (previousDistance2 <= range2) {
         // Give up if no new closest distance is reached within giveUpSeconds.
         if (previousDistance2 < this.chaseBestDistance2[index]) {
@@ -1331,15 +1329,16 @@ export class ExperimentSimulation {
     // what the fish sees itself (continuous, distance-scaled) with what it
     // inherits from neighbors (the startle wave).
     const relations = this.config.relations;
-    // The direct threat uses hysteresis: it latches above directOn and
-    // releases only below directOff.
+    // The direct threat uses hysteresis: it latches when the hunter comes
+    // within the startle radius and releases only beyond the release radius.
+    const radii = this.derived.schools[schoolIndex];
     let panic = 0;
     if (interactionsEnabled) {
       const threat = this.threatLevel[index];
       const wasLatched = this.directLatch[index] === 1;
-      if (!wasLatched && threat >= relations.directOn) {
+      if (!wasLatched && threat >= radii.startleLevel) {
         this.directLatch[index] = 1;
-      } else if (wasLatched && threat < relations.directOff) {
+      } else if (wasLatched && threat < radii.releaseLevel) {
         this.directLatch[index] = 0;
       }
       const latched = this.directLatch[index] === 1;
@@ -1355,7 +1354,7 @@ export class ExperimentSimulation {
       let emitPulse = enteredDirect;
       if (
         !latched &&
-        this.heardSignal[index] >= relations.signalThreshold &&
+        this.heardSignal[index] >= radii.relayLevel &&
         this.refractory[index] <= 0
       ) {
         emitPulse = true;
@@ -1541,7 +1540,7 @@ export class ExperimentSimulation {
     }
 
     // Escape strength follows how close the nearest predator is (directThreat:
-    // 1 at contact, 0 at the edge of panicRadius), amplified by the fish's own
+    // 1 at contact, 0 at the edge of threatRadius), amplified by the fish's own
     // panic. The amplifier is 1 + k * panic rather than k * panic, so a fish
     // that sees a predator before its panic latches still moves away.
     const directThreat = interactionsEnabled
@@ -1780,7 +1779,7 @@ export class ExperimentSimulation {
       desiredSpeed = approach(desiredSpeed, cruiseSpeed, 3, dt);
     }
     const state = this._movementState(index, target, threatened);
-    const maxSpeed = effectiveMaxSpeed(this.config, school, state);
+    const maxSpeed = effectiveMaxSpeed(this.config, school);
     desiredSpeed = Math.min(maxSpeed, desiredSpeed);
     const hungerSpeed = hungerResponse(this._energyRatio(index));
     if (hungerSpeed) desiredSpeed *= hungerSpeed.speed;
@@ -2529,16 +2528,9 @@ export class ExperimentSimulation {
           actorSchool,
           targetSchool
         );
-        const pursuitSpeed = effectiveMaxSpeed(
-          this.config,
-          actorSchool,
-          'burst'
-        );
-        const evadeSpeed = effectiveMaxSpeed(
-          this.config,
-          targetSchool,
-          'evade'
-        );
+        // Both at their top speed, which sprinting and panic do not raise.
+        const pursuitSpeed = effectiveMaxSpeed(this.config, actorSchool);
+        const evadeSpeed = effectiveMaxSpeed(this.config, targetSchool);
         const closingSpeed = pursuitSpeed - evadeSpeed;
         predatorPairs.push({
           actor: actorSchool.id,
@@ -2551,7 +2543,7 @@ export class ExperimentSimulation {
             closingSpeed > EPSILON
               ? Math.max(
                   0,
-                  this.derived.schools[actor].detectionLength - radius
+                  this.derived.schools[actor].lockRadius - radius
                 ) / closingSpeed
               : Infinity,
           chaseStarts: telemetry.starts,
@@ -2581,12 +2573,6 @@ export class ExperimentSimulation {
         ? null
         : this.config.schools[this.ecologyStatus.winnerIndex];
     const warnings = [];
-    if (
-      this.config.locomotion.burstFactor <=
-      this.config.locomotion.panicSpeedFactor
-    ) {
-      warnings.push('burstFactor ≤ panicSpeedFactor');
-    }
     if (predatorPairs.some((pair) => pair.closingSpeed <= 0)) {
       warnings.push('At least one predator pair has a nominal closing speed ≤ 0');
     }
@@ -2614,11 +2600,10 @@ export class ExperimentSimulation {
           this.derived.schools[index].alignmentRadius,
         cohesionRadius:
           this.derived.schools[index].cohesionRadius,
-        detectionLength: this.derived.schools[index].detectionLength,
-        panicRadius: this.derived.schools[index].panicRadius,
-        burstRadius:
-          this.derived.schools[index].detectionLength *
-          this.config.relations.burstRadiusFactor,
+        alarmRadius: this.derived.schools[index].alarmRadius,
+        threatRadius: this.derived.schools[index].threatRadius,
+        huntSenseRadius: this.derived.schools[index].huntSenseRadius,
+        lockRadius: this.derived.schools[index].lockRadius,
         measuredNeighbors: this.averageNeighbors(index),
         averageEnergy: this.averageEnergy(index),
         deaths: { ...this.deathCounts[index] },

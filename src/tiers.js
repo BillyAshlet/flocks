@@ -27,14 +27,18 @@ function withoutPredation(config) {
 }
 
 // Prey ignore predators entirely: no escape force, and the panic latch never
-// closes (threat reaches 1 only when a predator overlaps its prey exactly).
+// closes (a zero startle radius is reached only when a predator overlaps its
+// prey exactly), nor is any pulse passed on.
 function withoutPanic(config) {
   Object.assign(config.relations, {
     evadeWeight: 0,
     evadeLateralWeight: 0,
-    directOn: 1,
     signalThreshold: 1,
   });
+  for (const school of config.schools) {
+    school.startleRadius = 0;
+    school.relayRadius = 0;
+  }
 }
 
 // Finer mechanisms that arrive only in the final tier, where each has its
@@ -78,9 +82,6 @@ const PREDATION = [
   'relations.k',
   'relations.hysteresis',
   'relations.pursuitWeight',
-  'relations.schoolSenseFactor',
-  'relations.burstRadiusFactor',
-  'perception.detectionLengthFactor',
   'relations.burstWeight',
   'relations.giveUpSeconds',
   'relations.targetTieTolerance',
@@ -92,7 +93,6 @@ const PANIC = [
   'perception.fovDegrees',
   'relations.evade*',
   'relations.panic*',
-  'relations.direct*',
   'relations.holdTime',
   'relations.refractoryTime',
   'relations.signal*',
@@ -101,7 +101,6 @@ const PANIC = [
   'relations.alignmentReceiver*',
   'relations.escapePredictionTime',
   'relations.cohesionDrop',
-  'locomotion.panicSpeedFactor',
 ];
 // Panic knobs beyond the core six (vision cone, flee strength, pulse
 // threshold, refractory time, rise and decay). They tune how panic feels
@@ -110,15 +109,12 @@ const PANIC = [
 const PANIC_FINE = [
   'relations.evadePanicBoost',
   'relations.evadeLateralWeight',
-  'relations.directOn',
-  'relations.directOff',
   'relations.holdTime',
   'relations.signalDecayTime',
   'relations.escapePredictionTime',
   'relations.cohesionDrop',
   'relations.panicTurnBoost',
   'relations.panicMinTrigger',
-  'locomotion.panicSpeedFactor',
 ];
 // Body size slows sustained speed and turning; arrives with species.
 const TRAITS = ['traits.*'];
@@ -156,10 +152,10 @@ const ECOLOGY_FINE = [
 ];
 // Parameters of withoutDetails' mechanisms; hidden until tier 6.
 const DETAILS = [
+  'relations.signalThreshold',
   'relations.emergencyAlignment*',
   'relations.alignmentSource*',
   'relations.alignmentReceiver*',
-  'relations.signalRadiusFactor',
   'relations.scatterLatch',
   'relations.panicScatter*',
   'ecology.desperation*',
@@ -171,7 +167,7 @@ const DETAILS = [
 const FULL_CORE = [
   'relations.emergencyAlignment',
   'relations.emergencyAlignmentWeight',
-  'relations.signalRadiusFactor',
+  'schools.signalRadius',
   'relations.scatterLatch',
   'relations.panicScatterEnter',
   'ecology.desperation',
@@ -193,6 +189,12 @@ const REYNOLDS_FIELDS = [
 ];
 const SPECIES_FIELDS = ['name', 'color', 'size', 'cruiseSpeed', 'maxSpeed', 'turnSpeed'];
 const ENERGY_FIELDS = ['grazeRate', 'metabolismMultiplier'];
+// Per-species radii of hunting (tier 3) and panic (tier 4). The release
+// radius and the heading signal radius wait for tier 6, which shows every
+// field: one only stops a fish flickering at the edge, the other belongs to
+// copying headings.
+const HUNT_FIELDS = ['huntSenseRadius', 'lockRadius'];
+const PANIC_FIELDS = ['threatRadius', 'startleRadius', 'alarmRadius', 'relayRadius'];
 
 
 export const TIERS = [
@@ -222,6 +224,7 @@ export const TIERS = [
     schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS],
     // From the second species on, readers can add and remove schools.
     allowSchoolEditing: true,
+    turnFigure: true,
   },
   {
     number: 3,
@@ -233,7 +236,7 @@ export const TIERS = [
       withoutPanic(config);
     },
     globals: [...BASICS, ...TRAITS, ...PREDATION],
-    schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS],
+    schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS, ...HUNT_FIELDS],
     allowSchoolEditing: true,
   },
   {
@@ -246,7 +249,7 @@ export const TIERS = [
     },
     globals: [...BASICS, ...TRAITS, ...PREDATION, ...PANIC],
     hidden: [...DETAILS, ...PANIC_FINE],
-    schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS],
+    schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS, ...HUNT_FIELDS, ...PANIC_FIELDS],
     allowSchoolEditing: true,
   },
   {
@@ -257,7 +260,13 @@ export const TIERS = [
     },
     globals: [...BASICS, ...TRAITS, ...PREDATION, ...PANIC, ...FOOD_WEB, ...ECOLOGY],
     hidden: [...DETAILS, ...PANIC_FINE, ...ECOLOGY_FINE],
-    schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS, ...ENERGY_FIELDS],
+    schoolFields: [
+      ...REYNOLDS_FIELDS,
+      ...SPECIES_FIELDS,
+      ...HUNT_FIELDS,
+      ...PANIC_FIELDS,
+      ...ENERGY_FIELDS,
+    ],
     allowSchoolEditing: true,
   },
   {
@@ -321,6 +330,7 @@ export function tierPanelScope(number) {
     // Tier 1 has nothing before it, so nothing is "new"; its page introduces
     // every mechanism it shows.
     firstTier: before === null,
+    showTurnFigure: tier.turnFigure ?? false,
     allowSchoolEditing: tier.allowSchoolEditing ?? false,
     isNewSchoolEditing:
       before !== null &&
