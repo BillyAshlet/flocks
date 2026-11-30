@@ -58,20 +58,15 @@ function withoutTraits(config) {
   config.traits.enabled = false;
 }
 
-// 360 degrees = the fish see all around. The forward cone arrives in tier 4,
-// together with panic, whose signal travels along it.
-function withoutFieldOfView(config) {
-  config.perception.fovDegrees = 360;
-}
-
 // Panel paths. An entry ending in `*` matches every path with that prefix.
 const BASICS = [
   'runtime.timeScale',
   'runtime.seed',
   'runtime.randomizeSeed',
   'runtime.spawnMode',
+  'perception.fovDegrees',
+  'perception.cohesionFalloff',
   'locomotion.avoidance*',
-  'locomotion.recenter*',
   // Tank size from tier 1: the page's radius formula uses the tank volume,
   // and a symbol on the page should open a slider the reader can move.
   'tank.width',
@@ -90,7 +85,6 @@ const PREDATION = [
   'locomotion.interceptLookAhead',
 ];
 const PANIC = [
-  'perception.fovDegrees',
   'relations.evade*',
   'relations.panic*',
   'relations.holdTime',
@@ -102,10 +96,10 @@ const PANIC = [
   'relations.escapePredictionTime',
   'relations.cohesionDrop',
 ];
-// Panic knobs beyond the core six (vision cone, flee strength, pulse
-// threshold, refractory time, rise and decay). They tune how panic feels
-// rather than what it is, so they wait for tier 6's finer mechanisms and
-// tier 4 stays readable. The mechanisms themselves stay on at their defaults.
+// Panic knobs beyond the core five (flee strength, pulse threshold,
+// refractory time, rise and decay). They tune how panic feels rather than what
+// it is, so they wait for tier 6's finer mechanisms and tier 4 stays readable.
+// The mechanisms themselves stay on at their defaults.
 const PANIC_FINE = [
   'relations.evadePanicBoost',
   'relations.evadeLateralWeight',
@@ -203,20 +197,45 @@ export const TIERS = [
     title: 'Reynolds flocking',
     configure(config) {
       keepSchools(config, ['gold']);
-      withoutFieldOfView(config);
       withoutEcology(config);
       withoutPredation(config);
       withoutTraits(config);
+      // Compact tank + forward cone + uniform cohesion + alignment > separation
+      // so the school streams in waves instead of collapsing into static balls.
+      Object.assign(config.tank, { width: 2, height: 1.2, depth: 0.8 });
+      Object.assign(config.schools[0], {
+        count: 500,
+        cruiseSpeed: 0.23,
+        maxSpeed: 0.46,
+        turnSpeed: 2.8,
+        separationRadius: 0.12,
+        separationWeight: 0.85,
+        alignmentRadius: 0.221,
+        alignmentWeight: 1.25,
+        cohesionRadius: 0.3,
+        cohesionWeight: 0.4,
+      });
+      Object.assign(config.perception, {
+        fovDegrees: 200,
+        separationFalloff: 'inverse',
+        cohesionFalloff: 'uniform',
+      });
+      Object.assign(config.locomotion, {
+        maxForce: 5.2,
+        avoidanceLookAhead: 0.23,
+        avoidanceWeight: 1,
+        avoidanceAngleStep: 18,
+        maxPitchDegrees: 57,
+      });
     },
     globals: BASICS,
-    schoolFields: [...REYNOLDS_FIELDS, 'size'],
+    schoolFields: [...REYNOLDS_FIELDS, 'size', 'cruiseSpeed', 'maxSpeed', 'turnSpeed'],
   },
   {
     number: 2,
     title: 'Species',
     configure(config) {
       keepSchools(config, ['gold', 'red']);
-      withoutFieldOfView(config);
       withoutEcology(config);
       withoutPredation(config);
     },
@@ -231,7 +250,6 @@ export const TIERS = [
     title: 'Predation',
     configure(config) {
       keepSchools(config, ['gold', 'red']);
-      withoutFieldOfView(config);
       withoutEcology(config);
       withoutPanic(config);
     },

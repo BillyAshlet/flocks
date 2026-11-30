@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ruleDirections } from './neighbor-figure.js';
+import { combineRuleVectors, fitViewScale, ruleDirections } from './neighbor-figure.js';
 
 const params = {
   separationRadius: 0.14,
@@ -59,4 +59,44 @@ test('linear separation and plain cohesion use the other forms', () => {
   const result = ruleDirections(fish, { ...params, separationForm: 'linear', cohesionForm: 'plain' });
   assert.ok(close(result.shares[0].separation, 1));
   assert.ok(close(result.shares[0].cohesion, 0.5), 'plain cohesion counts every neighbor the same');
+});
+
+test('two active rules form a parallelogram and three form a head-to-tail chain', () => {
+  assert.deepEqual(combineRuleVectors([{ rule: 'separation', vector: [3, 4] }]), {
+    sum: null,
+    guides: [],
+  });
+
+  const pair = combineRuleVectors([
+    { rule: 'separation', vector: [3, 0] },
+    { rule: 'alignment', vector: [0, 4] },
+  ]);
+  assert.deepEqual(pair.sum, [3, 4]);
+  assert.deepEqual(pair.guides, [
+    { rule: 'alignment', from: [3, 0], to: [3, 4] },
+    { rule: 'separation', from: [0, 4], to: [3, 4] },
+  ]);
+
+  const triple = combineRuleVectors([
+    { rule: 'separation', vector: [3, 0] },
+    { rule: 'alignment', vector: [0, 4] },
+    { rule: 'cohesion', vector: [-1, 2] },
+  ]);
+  assert.deepEqual(triple.sum, [2, 6]);
+  assert.deepEqual(triple.guides, [
+    { rule: 'alignment', from: [3, 0], to: [3, 4] },
+    { rule: 'cohesion', from: [3, 4], to: [2, 6] },
+  ]);
+});
+
+test('view scale holds inside the frame and zooms out once a radius passes the edge', () => {
+  const base = 600;
+  const maxPx = 132;
+  // Radius fits inside maxPx: keep base scale so the circle itself grows/shrinks.
+  assert.equal(fitViewScale(base, 0.14, maxPx), base);
+  assert.equal(fitViewScale(base, 0.22, maxPx), base);
+  // Radius exceeds maxPx: zoom out so the circle stays at maxPx.
+  const zoomed = fitViewScale(base, 0.8, maxPx);
+  assert.ok(close(zoomed * 0.8, maxPx));
+  assert.ok(zoomed < base);
 });

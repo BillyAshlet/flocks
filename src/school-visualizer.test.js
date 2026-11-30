@@ -144,18 +144,14 @@ test('panel rows map to the visuals they shape', () => {
 test('tiers offer visuals together with the rows that switch them', () => {
   const offered = (tier) =>
     VISUAL_KEYS.filter((key) => visualOffered(key, tierPanelScope(tier)));
-  const reynolds = ['separation', 'alignment', 'cohesion', 'ray', 'turn', 'recenter'];
+  const reynolds = ['separation', 'alignment', 'cohesion', 'blindCone', 'ray', 'turn'];
   assert.deepEqual(offered(1), reynolds);
   assert.deepEqual(offered(2), reynolds);
   assert.deepEqual(offered(3), [...reynolds, 'farSense', 'nearLock']);
   // The threat and alarm radii wait for prey to react; the heading signal
   // radius belongs to emergency alignment (tier 6).
   assert.deepEqual(offered(4), [
-    'separation',
-    'alignment',
-    'cohesion',
-    'blindCone',
-    ...reynolds.slice(3),
+    ...reynolds,
     'farSense',
     'nearLock',
     'threat',

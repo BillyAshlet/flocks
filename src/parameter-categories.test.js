@@ -25,7 +25,7 @@ test('categories follow what a parameter does to the model', () => {
   assert.equal(byPath('runtime.timeScale'), 'run');
   assert.equal(byPath('tank.width'), 'environment');
   assert.equal(byPath('locomotion.avoidanceWeight'), 'environment');
-  assert.equal(byPath('locomotion.recenterDelay'), 'environment');
+  assert.equal(byPath('locomotion.avoidanceAngleStep'), 'environment');
   assert.equal(byPath('locomotion.maxForce'), 'fish');
   assert.equal(byPath('plankton.regrowSeconds'), 'environment');
   assert.equal(byPath('plankton.color'), 'display');

@@ -96,7 +96,6 @@ export function viewOf(simulation) {
     locomotionStates: simulation.locomotionStates,
     avoidanceDirections: simulation.avoidanceDirections,
     avoidanceHits: simulation.avoidanceHits,
-    recenterTimers: simulation.recenterTimers,
     pursuitTargets: simulation.pursuitTargets,
     hiddenFish: simulation.hiddenFish,
     locomotionPreview: simulation.locomotionPreview,
@@ -122,7 +121,6 @@ const SNAPSHOT_ARRAYS = [
   'locomotionStates',
   'avoidanceDirections',
   'avoidanceHits',
-  'recenterTimers',
   'pursuitTargets',
 ];
 

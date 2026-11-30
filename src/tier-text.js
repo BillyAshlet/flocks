@@ -46,12 +46,10 @@ const rc = (config) => (fromNeighbors(config) ? 'R_c' : RC_SET);
 const WS = sym('schools.*.separationWeight', '\\mathrm{w}_s');
 const WA = sym('schools.*.alignmentWeight', '\\mathrm{w}_a');
 const WC = sym('schools.*.cohesionWeight', '\\mathrm{w}_c');
+const FOV = sym('perception.fovDegrees', '\\varphi');
 const LOOK = sym('locomotion.avoidanceLookAhead', '\\ell');
 const STEP = sym('locomotion.avoidanceAngleStep', '\\theta');
 const WAV = sym('locomotion.avoidanceWeight', '\\mathrm{w}_{\\text{wall}}');
-const WRC = sym('locomotion.recenterWeight', '\\mathrm{w}_{\\text{home}}');
-const TDELAY = sym('locomotion.recenterDelay', 't_{\\text{wait}}');
-const TPULL = sym('locomotion.recenterDuration', 't_{\\text{pull}}');
 
 // Tier 2
 const B = sym('schools.*.size', 'b');
@@ -173,10 +171,11 @@ export const TIER_TEXT = {
               fromNeighbors(config)
                 ? "The reach then follows density: more fish or a smaller tank shrink the cohesion radius, so a fish keeps about k neighbors on average whatever the school or tank size. The switch \"cohesion radius from\" in the Cohesion folder sets it back to a radius set directly, and the formula below changes with it."
                 : "The cohesion radius can instead be computed from a target number of neighbors (the switch \"cohesion radius from\" in the Cohesion folder). Then the reach follows density, so a fish keeps about the same number of neighbors when fish are added or the tank changes size. The formula below changes with the switch.",
+            'Alignment and cohesion also require the neighbor to sit inside the fish’s forward field of view, leaving a blind cone behind the tail so turns travel fish by fish instead of snapping symmetrically. Separation still works all around, like a fish’s lateral line.',
           ],
           formulas: [
             (config) =>
-              `\\mathcal{N}^{s}_i = \\{\\, j : d_{ij} < ${RS} \\,\\},\\qquad \\mathcal{N}^{a}_i = \\{\\, j : d_{ij} < ${RA} \\,\\},\\qquad \\mathcal{N}^{c}_i = \\{\\, j : d_{ij} < ${rc(config)} \\,\\}`,
+              `\\mathcal{N}^{s}_i = \\{\\, j : d_{ij} < ${RS} \\,\\},\\qquad \\mathcal{N}^{a}_i = \\{\\, j : d_{ij} < ${RA},\\ \\angle_{ij} \\le \\tfrac{${FOV}}{2} \\,\\},\\qquad \\mathcal{N}^{c}_i = \\{\\, j : d_{ij} < ${rc(config)},\\ \\angle_{ij} \\le \\tfrac{${FOV}}{2} \\,\\}`,
             (config) =>
               fromNeighbors(config)
                 ? `R_c = \\max\\!\\left(\\sqrt[3]{\\dfrac{3\\,${K}\\,${V}}{4\\pi\\,${N}}},\\; 0.138\\right)`
@@ -185,6 +184,8 @@ export const TIER_TEXT = {
           where: [
             { tex: '\\mathcal{N}^{s}_i,\\ \\mathcal{N}^{a}_i,\\ \\mathcal{N}^{c}_i', name: 'neighbor sets', meaning: 'the fish of i’s own school that each rule looks at' },
             { tex: 'd_{ij}', name: 'distance', meaning: 'between fish i and fish j' },
+            { tex: '\\angle_{ij}', name: 'bearing', meaning: 'angle between fish i’s heading and neighbor j' },
+            { tex: FOV, name: 'field of view', meaning: 'forward vision cone for alignment and cohesion; 360° removes the blind cone', value: ({ config }) => config.perception.fovDegrees, unit: '°' },
             { tex: RS, name: 'separation radius', meaning: 'how close a neighbor must be to push away from', value: ({ derived }) => derived.separationRadius },
             { tex: RA, name: 'alignment radius', meaning: 'how close a neighbor must be to match its heading', value: ({ derived }) => derived.alignmentRadius },
             { tex: RC_SET, name: 'cohesion radius', meaning: 'how far a fish looks for neighbors to move toward', value: ({ derived }) => derived.cohesionRadius },
@@ -224,22 +225,25 @@ export const TIER_TEXT = {
             { tex: 'd_{ij}', name: 'distance', meaning: 'between fish i and neighbor j' },
             { tex: '\\hat{\\mathbf{d}}_{ij}', name: 'unit direction', meaning: 'from i toward j' },
             { tex: 'n_a,\\ n_c', name: 'neighbor counts', meaning: 'inside the alignment radius and inside the cohesion radius' },
-            { tex: 'q_j', name: 'closeness', meaning: 'how much neighbor j counts in the cohesion center; near fish count far more' },
+            { tex: 'q_j', name: 'closeness', meaning: 'inverse mode only: how much neighbor j counts in the cohesion center; near fish count far more' },
           ],
         },
         {
           title: 'From rules to motion',
           text: [
             "Each rule becomes a steering force the way Reynolds did it: the velocity the rule asks for, at full speed, minus the velocity the fish has now. Only a rule's direction matters, so a crowd pushes no harder than one neighbor. The weights decide how much each rule counts.",
-            'The fish then turns toward the new velocity, but no faster than 2.8 rad/s and never steeper than 57° up or down. Its speed is pulled gently up toward 0.23 and never goes above 0.46. Every step is 1/60 s.',
+            'The fish then turns toward the new velocity up to its turn speed and never steeper than 57° up or down. Its speed is pulled gently up toward its cruise speed and capped at its top speed. Every step is 1/60 s.',
           ],
           formulas: [
-            `\\operatorname{steer}(\\mathbf{u}) = 0.46\\,\\hat{\\mathbf{u}} - \\mathbf{v}_i`,
+            `\\operatorname{steer}(\\mathbf{u}) = ${V0}\\,\\hat{\\mathbf{u}} - \\mathbf{v}_i`,
             `\\begin{aligned}\\mathbf{F}_i ={} & ${WS}\\,\\operatorname{steer}(\\mathbf{s}_i) + ${WA}\\,\\operatorname{steer}(\\mathbf{a}_i) + ${WC}\\,\\operatorname{steer}(\\mathbf{c}_i) \\\\ & + \\mathbf{F}^{\\text{wall}}_i + \\mathbf{F}^{\\text{wander}}_i\\end{aligned}`,
             `\\mathbf{v}_i \\leftarrow \\mathbf{v}_i + \\mathbf{F}_i\\,\\Delta t,\\qquad \\mathbf{x}_i \\leftarrow \\mathbf{x}_i + \\mathbf{v}_i\\,\\Delta t`,
           ],
           where: [
             { tex: '\\operatorname{steer}(\\mathbf{u})', name: 'steering', meaning: 'the push that turns the current velocity toward direction u at top speed' },
+            { tex: V0, name: 'top speed', meaning: 'fastest the fish can swim', value: ({ school }) => school.maxSpeed },
+            { tex: U0, name: 'cruise speed', meaning: 'speed a slow fish is gently pulled back up to', value: ({ school }) => school.cruiseSpeed },
+            { tex: OMEGA0, name: 'turn speed', meaning: 'how fast the heading can turn', value: ({ school }) => school.turnSpeed, unit: 'rad/s' },
             { tex: '\\mathbf{F}_i', name: 'total force', meaning: 'on fish i this step' },
             { tex: WS, name: 'separation weight', meaning: 'how much separation counts', value: ({ school }) => school.separationWeight },
             { tex: WA, name: 'alignment weight', meaning: 'how much alignment counts', value: ({ school }) => school.alignmentWeight },
@@ -254,12 +258,11 @@ export const TIER_TEXT = {
         {
           title: 'Walls',
           text: [
-            "A fish casts a ray ahead of it. If the ray reaches a wall, the fish tries headings turned further and further to either side until one is clear, and steers toward it, harder the closer the wall. After a hit it also waits a moment and then pulls gently toward the middle of the tank for a while, so fish do not slide along a wall forever.",
+            "A fish casts a ray ahead of it. If the ray reaches a wall, the fish tries headings turned further and further to either side until one is clear, and steers toward it, harder the closer the wall.",
           ],
           formulas: [
             `\\mathbf{F}^{\\text{wall}}_i = ${WAV}\\,(1 + 2u)\\,\\operatorname{steer}(\\mathbf{h}),\\qquad u = 1 - \\frac{d_{\\text{hit}}}{${LOOK}}`,
             `\\mathbf{h} = \\text{first clear heading among } \\pm${STEP},\\ \\pm 2${STEP},\\ \\dots`,
-            `\\begin{aligned}\\mathbf{F}^{\\text{home}}_i &= ${WRC}\\,\\operatorname{steer}(-\\mathbf{x}_i) \\\\ &\\text{on from } ${TDELAY} \\text{ to } ${TDELAY} + ${TPULL} \\text{ after a hit}\\end{aligned}`,
           ],
           where: [
             { tex: LOOK, name: 'look-ahead', meaning: 'length of the ray cast along the heading', value: ({ config }) => config.locomotion.avoidanceLookAhead },
@@ -268,9 +271,6 @@ export const TIER_TEXT = {
             { tex: '\\mathbf{h}', name: 'escape heading', meaning: 'the first turned heading whose ray is clear' },
             { tex: STEP, name: 'turn step', meaning: 'how much each tried heading turns further', value: ({ config }) => config.locomotion.avoidanceAngleStep, unit: '°' },
             { tex: WAV, name: 'wall weight', meaning: 'how hard a fish steers off a wall', value: ({ config }) => config.locomotion.avoidanceWeight },
-            { tex: WRC, name: 'home weight', meaning: 'how hard it pulls back toward the tank center', value: ({ config }) => config.locomotion.recenterWeight },
-            { tex: TDELAY, name: 'wait', meaning: 'delay after a hit before the pull starts', value: ({ config }) => config.locomotion.recenterDelay, unit: ' s' },
-            { tex: TPULL, name: 'pull duration', meaning: 'how long the pull lasts', value: ({ config }) => config.locomotion.recenterDuration, unit: ' s' },
           ],
         },
         {
@@ -426,7 +426,7 @@ export const TIER_TEXT = {
   },
   4: {
     added:
-      'Prey flee hunters they sense, panic spreads by alarm pulses, and vision becomes a forward cone.',
+      'Prey flee hunters they sense, and panic spreads through the school by alarm pulses.',
     why: [
       'Panic was actually the first idea I had, before hunting. I designed the two to mirror each other, and both work on two radii: a hunter drifts toward prey from far away and locks on up close; a fish senses a predator from far away and panics fully up close.',
       'Distance alone could say how scared one fish is. It can’t explain the two things I find most beautiful: fish that never saw the predator fleeing because their neighbors flee, and a school staying jumpy after the threat has gone. So a scared fish sends a pulse to the neighbors it can see, and a strong enough pulse scares them too. The more scared a fish is, the harder it flees. After sending, a fish has to wait before it can send again; without that wait, the scare would bounce around the school forever.',
@@ -437,9 +437,9 @@ export const TIER_TEXT = {
     model: {
       sections: [
         {
-          title: 'A forward cone',
+          title: 'What the forward cone gates',
           text: [
-            'A fish now sees only neighbors in front of it, within a cone. The cone limits alignment, cohesion and who hears an alarm. Separation still works all around.',
+            'Alarm pulses travel through the same forward field of view introduced at tier 1 (so a fish only hears neighbors in front of it), whereas sensing a hunter directly works in every direction.',
           ],
         },
         {

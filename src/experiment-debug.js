@@ -20,7 +20,6 @@ import {
 } from './school-visualizer.js';
 import { panelGroup, parameterCategory } from './parameter-categories.js';
 import { mechanismFor, MECHANISMS } from './mechanisms.js';
-import { createTurnFigure } from './turn-figure.js';
 
 // The read-only "actual radius" rows switch the same spheres as their factors.
 const VISUAL_FOR_DERIVED_RADIUS = {
@@ -87,6 +86,12 @@ const PROJECTS = {
 };
 
 const HUNTING_FIELDS = new Set(['huntSenseRadius', 'lockRadius']);
+// Maps the tier-1 figure's rule toggles to their school-editor folder keys.
+const RULE_FOLDER_KEYS = {
+  separation: 'school:分离 · Separation',
+  alignment: 'school:对齐 · Alignment',
+  cohesion: 'school:凝聚 · Cohesion',
+};
 
 // Every section starts closed; see the folder rules in createExperimentDebug.
 export const SCHOOL_SECTIONS = [
@@ -218,7 +223,6 @@ export function createExperimentDebug({
   let pane = null;
   // The open school editor, so a color edit can retint it without a rebuild.
   let schoolEditorElement = null;
-  let turnFigure = null;
   let selectedSchoolIndex = 0;
   let roleState = null;
   let roleBindings = [];
@@ -691,11 +695,6 @@ export function createExperimentDebug({
           if (globalSpec) bindSpec(folder, globalSpec);
         }
       }
-      if (section.fields.includes('turnSpeed') && controller.panelScope?.showTurnFigure) {
-        turnFigure = createTurnFigure();
-        turnFigure.update(controller.stage);
-        folder.element.querySelector('.tp-fldv_c').append(turnFigure.element);
-      }
     }
   }
 
@@ -870,6 +869,68 @@ export function createExperimentDebug({
     if (matrix[selectedSchoolIndex]?.includes('pursuit')) return selectedSchoolIndex;
     const index = matrix.findIndex((row) => row.includes('pursuit'));
     return index >= 0 ? index : selectedSchoolIndex;
+  }
+
+  // Syncs the school editor's Separation / Alignment / Cohesion folders with
+  // the tier-1 neighbor figure's active rule toggles so multiple rule folders
+  // (and their 3D tank spheres) can stay open together without breaking the
+  // single-folder rule for manual clicks.
+  function syncRuleFolders(activeRules, changed) {
+    const activeKeys = new Set(
+      activeRules.map((rule) => RULE_FOLDER_KEYS[rule]).filter(Boolean)
+    );
+    const ruleKeySet = new Set(Object.values(RULE_FOLDER_KEYS));
+    const foldersByKey = new Map(leafFolders.map((entry) => [entry.key, entry]));
+
+    // Ensure enclosing folders (Fish / school editor) are open when at least
+    // one rule is active.
+    if (activeKeys.size > 0) {
+      for (const key of activeKeys) {
+        const entry = foldersByKey.get(key);
+        if (!entry) continue;
+        const ancestors = [];
+        for (
+          let node = entry.api.element.parentElement;
+          node && node !== holder;
+          node = node.parentElement
+        ) {
+          const api = folderApis.get(node);
+          if (api) ancestors.unshift(api);
+        }
+        for (const api of ancestors) {
+          if (!api.expanded) setExpanded(api, true);
+        }
+      }
+    }
+
+    // Close any unpinned non-active folder; open every active rule folder.
+    for (const entry of leafFolders) {
+      if (activeKeys.has(entry.key)) {
+        if (!entry.api.expanded) setExpanded(entry.api, true);
+      } else if (!pinnedKeys.has(entry.key) && entry.api.expanded) {
+        // When all rule toggles are switched off, only collapse the three rule
+        // folders so an unrelated folder the reader opened stays put.
+        if (activeKeys.size > 0 || ruleKeySet.has(entry.key)) {
+          setExpanded(entry.api, false);
+        }
+      }
+    }
+
+    if (activeKeys.size > 0) {
+      const focusKey = changed?.on
+        ? RULE_FOLDER_KEYS[changed.rule]
+        : [...activeKeys].at(-1);
+      if (focusKey && !pinnedKeys.has(focusKey)) openKey = focusKey;
+      const focusEntry = focusKey ? foldersByKey.get(focusKey) : null;
+      if (focusEntry && changed?.on) {
+        setTimeout(() => {
+          focusEntry.api.element.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }, 240);
+      }
+    } else if (ruleKeySet.has(openKey)) {
+      openKey = null;
+    }
+    clearTarget();
   }
 
   // Opens the folder holding a parameter and scrolls it into view. A school
@@ -1047,7 +1108,6 @@ export function createExperimentDebug({
     leafFolders = [];
     rowsByPath = new Map();
     targetRow = null;
-    turnFigure = null;
     const scope = controller.panelScope;
     if (!scope) addProjectSwitcher();
     const meta = projectMeta();
@@ -1121,7 +1181,6 @@ export function createExperimentDebug({
     }
     stateLabel.textContent = stateText;
     updateSelectedSchool(metrics);
-    turnFigure?.update(controller.stage);
     const matrix = metrics.relationMatrix
       .map(
         (row, index) =>
@@ -1178,6 +1237,7 @@ outcome=${metrics.ecology.state}${metrics.ecology.winnerName ? ` winner=${metric
     update,
     rebuildPane,
     revealParameter,
+    syncRuleFolders,
     // What the tank should draw: visuals for the school being edited only.
     visualLayersBySchool(schoolCount) {
       return Array.from({ length: schoolCount }, (_, index) =>

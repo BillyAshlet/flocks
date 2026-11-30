@@ -31,7 +31,7 @@ export const MECHANISMS = {
   walls: {
     tier: 1,
     color: '#9a6a45',
-    paths: ['locomotion.avoidance*', 'locomotion.recenter*'],
+    paths: ['locomotion.avoidance*'],
   },
   body: {
     tier: 2,
@@ -62,7 +62,7 @@ export const MECHANISMS = {
     ],
   },
   vision: {
-    tier: 4,
+    tier: 1,
     color: '#6f6a68',
     paths: ['perception.fovDegrees'],
   },

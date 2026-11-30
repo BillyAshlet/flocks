@@ -28,9 +28,9 @@ test('schools can be added and removed from tier 2 on', () => {
 });
 
 test('tier 4 introduces only the core panic knobs; the finer ones wait for tier 6', () => {
-  // Global knobs only; the panic radii are per species.
+  // Global knobs only; the panic radii are per species, and the vision cone
+  // starts at tier 1.
   const core = [
-    'perception.fovDegrees',
     'relations.evadeWeight',
     'relations.refractoryTime',
     'relations.panicRiseRate',

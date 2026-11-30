@@ -50,15 +50,6 @@ export const VISUALS = {
     color: MECHANISMS.walls.color,
     paths: ['locomotion.avoidanceAngleStep'],
   },
-  recenter: {
-    label: 'recentering pull',
-    color: MECHANISMS.walls.color,
-    paths: [
-      'locomotion.recenterWeight',
-      'locomotion.recenterDelay',
-      'locomotion.recenterDuration',
-    ],
-  },
   farSense: {
     label: 'prey sensing radius',
     color: MECHANISMS.hunting.color,
@@ -188,12 +179,6 @@ class SchoolOverlay {
 
     this.ray = line(VISUALS.ray.color);
     this.turnArrow = new THREE.ArrowHelper(UP, new THREE.Vector3(), 1, VISUALS.turn.color);
-    this.recenterArrow = new THREE.ArrowHelper(
-      UP,
-      new THREE.Vector3(),
-      1,
-      VISUALS.recenter.color
-    );
 
     this.blindAngle = -1;
     this.blindCone = new THREE.Mesh(
@@ -225,7 +210,6 @@ class SchoolOverlay {
       this.cohesion,
       this.ray,
       this.turnArrow,
-      this.recenterArrow,
       this.blindCone,
       this.farSense,
       this.nearLock,
@@ -271,8 +255,7 @@ class SchoolOverlay {
   }
 
   // Ray: faint when the way ahead is clear, solid up to the hit point when it
-  // hits something. Turn arrow: the direction chosen on a hit. Recenter arrow:
-  // toward the tank centre while the delayed pull acts.
+  // hits something. Turn arrow: the direction chosen on a hit.
   updateAvoidance(simulation, config, index, forward, layers) {
     const locomotion = config.locomotion;
     const length = locomotion.avoidanceLookAhead;
@@ -299,25 +282,6 @@ class SchoolOverlay {
       const arrowLength = Math.max(length, 0.1);
       this.turnArrow.setDirection(turn.normalize());
       this.turnArrow.setLength(arrowLength, arrowLength * 0.25, arrowLength * 0.12);
-    }
-
-    const timer = simulation.recenterTimers?.[index] ?? 0;
-    const toCentre = new THREE.Vector3(
-      -simulation.positions[offset],
-      -simulation.positions[offset + 1],
-      -simulation.positions[offset + 2]
-    );
-    this.recenterArrow.visible = Boolean(
-      layers.recenter &&
-        timer > 0 &&
-        timer <= locomotion.recenterDuration &&
-        locomotion.recenterWeight > 0 &&
-        toCentre.lengthSq() > 1e-12
-    );
-    if (this.recenterArrow.visible) {
-      const arrowLength = Math.max(length, 0.1);
-      this.recenterArrow.setDirection(toCentre.normalize());
-      this.recenterArrow.setLength(arrowLength, arrowLength * 0.25, arrowLength * 0.12);
     }
   }
 

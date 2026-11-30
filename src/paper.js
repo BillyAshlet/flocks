@@ -96,7 +96,12 @@ function chapterNav(chapter, { onChapter, onHome }) {
   return nav;
 }
 
-export function renderPaper(container, tier, tierCount, { onParameter, getState, onChapter, onHome } = {}) {
+export function renderPaper(
+  container,
+  tier,
+  tierCount,
+  { onParameter, onRulesChange, onRadiusChange, onRadiusReset, getState, onChapter, onHome } = {}
+) {
   const text = TIER_TEXT[tier.number] ?? {};
   // Everything that depends on the running config, re-checked by update().
   const dynamicText = [];
@@ -209,7 +214,7 @@ export function renderPaper(container, tier, tierCount, { onParameter, getState,
       for (const source of section.text ?? []) fragment.append(paragraph(source));
       for (const source of section.formulas ?? []) fragment.append(formula(source));
       if (FIGURES[section.figure]) {
-        const figure = FIGURES[section.figure]();
+        const figure = FIGURES[section.figure]({ onRulesChange, onRadiusChange, onRadiusReset });
         figures.push(figure);
         fragment.append(figure.element);
       }

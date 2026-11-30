@@ -25,9 +25,9 @@ export const PANEL_CATEGORIES = [
   'obstacles',
 ];
 
-// Wall avoidance and recentering are registered under Motion, but a reader
-// tuning them is tuning the tank's walls.
-const WALL_PATHS = /^locomotion\.(avoidance|recenter)/;
+// Wall avoidance is registered under Motion, but a reader
+// tuning it is tuning the tank's walls.
+const WALL_PATHS = /^locomotion\.avoidance/;
 
 const DISPLAY_PATHS = [
   /^ecology\.corpse/,

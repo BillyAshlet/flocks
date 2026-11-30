@@ -8,7 +8,7 @@ test('parameters map to their mechanism for any school index', () => {
   assert.equal(mechanismFor('schools.4.targetNeighbors'), 'cohesion');
   assert.equal(mechanismFor('schools.1.alignmentRadius'), 'alignment');
   assert.equal(mechanismFor('perception.radiusMode'), 'cohesion');
-  assert.equal(mechanismFor('locomotion.recenterDelay'), 'walls');
+  assert.equal(mechanismFor('locomotion.avoidanceAngleStep'), 'walls');
   assert.equal(mechanismFor('schools.0.count'), null);
   assert.equal(mechanismFor('schools.0.signalRadius'), 'emergency');
   assert.equal(mechanismFor('schools.1.alarmRadius'), 'alarm');
@@ -39,7 +39,6 @@ test('a tank overlay is drawn in the color of the mechanism it shows', () => {
     ['cohesion', 'cohesion'],
     ['ray', 'walls'],
     ['turn', 'walls'],
-    ['recenter', 'walls'],
     ['farSense', 'hunting'],
     ['nearLock', 'hunting'],
     ['blindCone', 'vision'],

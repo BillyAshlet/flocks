@@ -370,6 +370,40 @@ async function bootstrap() {
     debug.revealParameter(path);
   }
 
+  // Toggling a rule pill in the tier-1 figure opens or closes the matching
+  // school-editor folders (and their 3D tank spheres) together.
+  function syncFigureRules(activeRules, changed) {
+    if (changed?.on && app.dataset.panelCollapsed === '1') setPanelCollapsed(false);
+    debug.syncRuleFolders(activeRules, changed);
+  }
+
+  // Radius mini-sliders under the tier-1 rule pills write straight to the
+  // school being edited and refresh the right-hand panel.
+  function setFigureRadius(field, value) {
+    const index = Math.min(debug.selectedSchool, stage.schools.length - 1);
+    const school = stage.schools[index];
+    if (!school) return;
+    school[field] = value;
+    controller.applyConfig('live', `schools.${index}.${field}`);
+    debug?.pane?.refresh();
+  }
+
+  function resetFigureRadius(field) {
+    const index = Math.min(debug.selectedSchool, stage.schools.length - 1);
+    const school = stage.schools[index];
+    if (!school) return null;
+    const defaults = tierConfig(runsFor(route));
+    const fallback =
+      defaults.schools.find((item) => item.id === school.id) ??
+      defaults.schools[index] ??
+      defaults.schools[0];
+    if (!fallback || !Number.isFinite(fallback[field])) return null;
+    school[field] = fallback[field];
+    controller.applyConfig('live', `schools.${index}.${field}`);
+    debug?.pane?.refresh();
+    return current.schools[index]?.[field] ?? fallback[field];
+  }
+
   // The paper's live values read the school being edited in the panel.
   let paperView = null;
   function paperState() {
@@ -408,6 +442,9 @@ async function bootstrap() {
       ?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
     paperView = renderPaper(paper, tier, TIER_COUNT, {
       onParameter: openParameter,
+      onRulesChange: syncFigureRules,
+      onRadiusChange: setFigureRadius,
+      onRadiusReset: resetFigureRadius,
       getState: paperState,
       onChapter: goToTier,
       onHome: () => showRoute({ page: 'home' }, { push: true }),
