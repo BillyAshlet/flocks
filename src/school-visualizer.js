@@ -37,8 +37,9 @@ export const VISUALS = {
   },
   blindCone: {
     label: 'blind cone',
-    color: MECHANISMS.vision.color,
-    paths: ['perception.fovDegrees'],
+    color: MECHANISMS.cohesion.color,
+    // The cohesion cone: drawn at the cohesion radius, the widest rule.
+    fields: ['cohesionFov'],
   },
   ray: {
     label: 'look-ahead ray',
@@ -310,7 +311,7 @@ class SchoolOverlay {
     const forward = heading(fish.velocity);
     this.updateAvoidance(simulation, config, index, forward, layers);
 
-    const fov = config.perception.fovDegrees;
+    const fov = config.schools[schoolIndex]?.cohesionFov ?? 360;
     this.blindCone.visible = Boolean(layers.blindCone && forward && fov < 360);
     if (this.blindCone.visible) {
       const halfAngle = ((360 - fov) * Math.PI) / 360;

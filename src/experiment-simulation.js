@@ -26,6 +26,31 @@ const EPSILON = 1e-8;
 const EVENT_LIMIT = 512; // Unread visual events are dropped, never queued forever.
 const CHAMBER_EASE_RATE = 4;
 const CHAMBER_STOP_EPSILON = 0.02;
+// Longest panic rise filter, in steps (about 1 s at 60 steps a second).
+const PANIC_TAPS_MAX = 64;
+
+/**
+ * The panic wave's rise filter: a triangular FIR window (Bartlett) as long
+ * as `seconds`, in steps of `dt`. Seven steps give 1 2 3 4 3 2 1 over 16.
+ * The weights sum to 1, so the filter shapes how panic rises (an S-curve
+ * that reaches the input in exactly that many steps) without changing where
+ * it ends up.
+ */
+export function panicRiseWeights(seconds, dt) {
+  const taps = clamp(
+    Math.round(Math.max(0, seconds) / Math.max(dt, EPSILON)),
+    1,
+    PANIC_TAPS_MAX
+  );
+  const weights = new Float32Array(taps);
+  let sum = 0;
+  for (let k = 0; k < taps; k += 1) {
+    weights[k] = Math.min(k + 1, taps - k);
+    sum += weights[k];
+  }
+  for (let k = 0; k < taps; k += 1) weights[k] /= sum;
+  return weights;
+}
 const LOCOMOTION = Object.freeze({
   CRUISE: 0,
   BURST: 1,
@@ -115,6 +140,11 @@ function steerToward(dx, dy, dz, vx, vy, vz, maxSpeed, maxForce, out) {
 }
 
 const STEER_SCRATCH = new Float64Array(3);
+// Upper bound of perception.neighborLimit (its panel slider stops at 30).
+const NEAREST_CAPACITY = 30;
+// A fish behind counts at this many times its squared distance when ranking
+// nearest neighbors, as in Reynolds' evoflock (Boid.h).
+const BEHIND_PENALTY = 2;
 
 function add3(array, index, x, y, z) {
   const offset = index * 3;
@@ -199,6 +229,16 @@ export class ExperimentSimulation {
     this.panicHold = new Float32Array(this.count);   // Hold timer at full panic.
     this.refractory = new Float32Array(this.count);  // Refractory timer.
     this.directLatch = new Uint8Array(this.count);   // Direct-threat latch (hysteresis).
+    // Panic wave (relations.panicModel 'wave'): the strongest panic a fish
+    // receives from neighbors it sees this step, the summed headings of
+    // neighbors more scared than it (weighted by how much more) and the
+    // largest such difference, and a ring of past panic inputs per fish for
+    // the rise filter.
+    this.socialPanic = new Float32Array(this.count);
+    this.followSums = new Float32Array(this.count * 3);
+    this.followStrength = new Float32Array(this.count);
+    this.panicTaps = new Float32Array(this.count * PANIC_TAPS_MAX);
+    this.panicTapHead = 0;
     // Roll: the body banks into turns. Visual only.
     this.energy = new Float32Array(this.count);
     // One shared energy pool per school: part of each meal flows in and is split evenly each step.
@@ -225,6 +265,13 @@ export class ExperimentSimulation {
     this.wanderPhases = new Float32Array(this.count);
     this.wanderRates = new Float32Array(this.count);
     this.sameNeighbors = new Uint16Array(this.count);
+    // Each fish's nearest same-school neighbors (perception.neighborLimit),
+    // rebuilt every step before the rules run: indices and their ranking
+    // scores, nearest first.
+    this.nearestCapacity = NEAREST_CAPACITY;
+    this.nearestIds = new Int32Array(this.count * NEAREST_CAPACITY);
+    this.nearestScores = new Float32Array(this.count * NEAREST_CAPACITY);
+    this.nearestCounts = new Uint8Array(this.count);
     // Float, not an integer count: with inverse falloff each neighbor adds a
     // fractional weight. As a Uint16Array the fractions were dropped, so the
     // cohesion target (sum of weighted positions / sum of weights) was
@@ -299,6 +346,10 @@ export class ExperimentSimulation {
     this.panicHold.fill(0);
     this.refractory.fill(0);
     this.directLatch.fill(0);
+    this.panicTaps.fill(0);
+    this.socialPanic.fill(0);
+    this.followSums.fill(0);
+    this.followStrength.fill(0);
     // Initial energy needs per-fish jitter. Earlier every fish in a school
     // started with the same energy, and metabolism is deterministic
     // (basalRate x size^0.75), so the first wave starved in the same second.
@@ -533,6 +584,10 @@ export class ExperimentSimulation {
     this.panicHold.fill(0);
     this.refractory.fill(0);
     this.directLatch.fill(0);
+    this.panicTaps.fill(0);
+    this.socialPanic.fill(0);
+    this.followSums.fill(0);
+    this.followStrength.fill(0);
     this.pursuitTargets.fill(-1);
     this.lastPursuitTargets.fill(-1);
     this.chaseStartTimes.fill(-1);
@@ -596,6 +651,9 @@ export class ExperimentSimulation {
     this.heardSignal.fill(0);
     this.emergencyAlign.fill(0);
     this.emergencyUrgency.fill(0);
+    this.socialPanic.fill(0);
+    this.followSums.fill(0);
+    this.followStrength.fill(0);
     this.pursuitTargets.fill(-1);
     this.targetAlignment.fill(-Infinity);
     this.targetDistance2.fill(Infinity);
@@ -693,14 +751,22 @@ export class ExperimentSimulation {
     const perception = this.config.perception;
     const relations = this.config.relations;
 
-    // Field of view gates alignment and cohesion only; separation stays
-    // omnidirectional. A forward cone breaks pair symmetry, so heading
-    // information has to propagate fish by fish instead of syncing instantly.
-    // This is the main thing that makes it read as a school, not a particle blob.
-    let seeIJ = true;
-    let seeJI = true;
-    if (perception.fovDegrees < 360) {
-      const cosHalf = Math.cos((perception.fovDegrees * Math.PI) / 360);
+    // View cones, one per mechanism (separation, alignment, cohesion, and the
+    // panic channel), each from the school's own angle. Until 2026-12 one
+    // global cone gated alignment, cohesion and panic, and separation saw all
+    // round. A forward cone breaks pair symmetry, so heading information has
+    // to propagate fish by fish instead of syncing instantly; this is the main
+    // thing that makes it read as a school, not a particle blob.
+    // facingI is the cosine between i's heading and the direction to j;
+    // facingJ the same from j. Both fish are in one school, so share cones.
+    let facingI = 1;
+    let facingJ = 1;
+    const anyCone =
+      derived.separationCos > -Infinity ||
+      derived.alignmentCos > -Infinity ||
+      derived.cohesionCos > -Infinity ||
+      derived.panicCos > -Infinity;
+    if (anyCone) {
       const inverse = 1 / Math.sqrt(Math.max(distance2, EPSILON));
       const io = i * 3;
       const jo = j * 3;
@@ -714,14 +780,30 @@ export class ExperimentSimulation {
         this.velocities[jo + 1],
         this.velocities[jo + 2]
       );
-      seeIJ = (dx * hi[0] + dy * hi[1] + dz * hi[2]) * inverse >= cosHalf;
-      seeJI = (-dx * hj[0] - dy * hj[1] - dz * hj[2]) * inverse >= cosHalf;
+      facingI = (dx * hi[0] + dy * hi[1] + dz * hi[2]) * inverse;
+      facingJ = (-dx * hj[0] - dy * hj[1] - dz * hj[2]) * inverse;
     }
+    // The three rules read only each fish's nearest neighbors
+    // (perception.neighborLimit; see _rankNearest). Panic does not: it
+    // travels by its own radii and cone.
+    const nearIJ = this._isNearest(i, j);
+    const nearJI = this._isNearest(j, i);
+    const sepIJ = nearIJ && facingI >= derived.separationCos;
+    const sepJI = nearJI && facingJ >= derived.separationCos;
+    const aliIJ = nearIJ && facingI >= derived.alignmentCos;
+    const aliJI = nearJI && facingJ >= derived.alignmentCos;
+    const cohIJ = nearIJ && facingI >= derived.cohesionCos;
+    const cohJI = nearJI && facingJ >= derived.cohesionCos;
+    const panicIJ = facingI >= derived.panicCos;
+    const panicJI = facingJ >= derived.panicCos;
 
     // Emergency alignment: panicked headings travel on a separate channel.
     const signalRadius = derived.signalRadius;
     const signalRadius2 = signalRadius * signalRadius;
-    const emergencyOn = relations.emergencyAlignment !== false;
+    // The panic wave (relations.panicModel 'wave') replaces both pulse-model
+    // channels, emergency alignment and the alarm pulse.
+    const wave = relations.panicModel === 'wave';
+    const emergencyOn = !wave && relations.emergencyAlignment !== false;
     const emitEmergency = (receiver, sender, canSee) => {
       if (!emergencyOn || !canSee || distance2 >= signalRadius2) return false;
       const urgency = this.panic[sender];
@@ -751,19 +833,25 @@ export class ExperimentSimulation {
       return true;
     };
     const emergencyIJ = interactionsEnabled
-      ? emitEmergency(i, j, seeIJ)
+      ? emitEmergency(i, j, panicIJ)
       : false;
     const emergencyJI = interactionsEnabled
-      ? emitEmergency(j, i, seeJI)
+      ? emitEmergency(j, i, panicJI)
       : false;
 
     // Startle wave: the alarm pulse and panic level spread along neighbor
     // chains (reading last step's values), out to the alarm radius. It also
-    // respects the field of view, so the wave is directional instead of
+    // respects the panic view cone, so the wave is directional instead of
     // spreading everywhere at once. The escape direction does not spread: fish
     // that never saw the predator turn with the school through alignment.
-    if (distance2 <= derived.alarmRadius ** 2) {
-      if (interactionsEnabled && seeIJ) {
+    if (wave) {
+      if (interactionsEnabled) {
+        const distance = Math.sqrt(Math.max(distance2, EPSILON));
+        if (panicIJ) this._receivePanic(i, j, distance, derived.panicReach);
+        if (panicJI) this._receivePanic(j, i, distance, derived.panicReach);
+      }
+    } else if (distance2 <= derived.alarmRadius ** 2) {
+      if (interactionsEnabled && panicIJ) {
         // The social signal carries the alarm pulse, not the panic value: the
         // pulse decays to zero, while a continuous value would echo forever.
         const signal =
@@ -773,7 +861,7 @@ export class ExperimentSimulation {
           this.neighborPanic[i] = this.panic[j];
         }
       }
-      if (interactionsEnabled && seeJI) {
+      if (interactionsEnabled && panicJI) {
         const signalBack =
           this.alarm[i] * (1 - Math.sqrt(distance2) / derived.alarmRadius);
         if (signalBack > this.heardSignal[j]) this.heardSignal[j] = signalBack;
@@ -796,7 +884,7 @@ export class ExperimentSimulation {
         const soft = derived.cohesionRadius * 0.15;
         cohW = 1 / (distance2 + soft * soft);
       }
-      if (seeIJ) {
+      if (cohIJ) {
         this.cohesionCounts[i] += cohW;
         add3(
           this.cohesionSums,
@@ -806,7 +894,7 @@ export class ExperimentSimulation {
           this.positions[j * 3 + 2] * cohW
         );
       }
-      if (seeJI) {
+      if (cohJI) {
         this.cohesionCounts[j] += cohW;
         add3(
           this.cohesionSums,
@@ -818,7 +906,7 @@ export class ExperimentSimulation {
       }
     }
     if (distance2 <= derived.alignmentRadius ** 2) {
-      if (seeIJ && !emergencyIJ) {
+      if (aliIJ && !emergencyIJ) {
         this.alignmentCounts[i] += 1;
         add3(
           this.alignmentSums,
@@ -828,7 +916,7 @@ export class ExperimentSimulation {
           this.velocities[j * 3 + 2]
         );
       }
-      if (seeJI && !emergencyJI) {
+      if (aliJI && !emergencyJI) {
         this.alignmentCounts[j] += 1;
         add3(
           this.alignmentSums,
@@ -859,10 +947,42 @@ export class ExperimentSimulation {
         } else {
           scale = 1 / distance2;
         }
-        add3(this.separation, i, -dx * scale, -dy * scale, -dz * scale);
-        add3(this.separation, j, dx * scale, dy * scale, dz * scale);
+        // Each fish pushes away only from a neighbor inside its separation
+        // cone. Reynolds' cone is 270 degrees, so a fish right behind is not
+        // pushed away from; the one behind still sees the one ahead.
+        if (sepIJ) add3(this.separation, i, -dx * scale, -dy * scale, -dz * scale);
+        if (sepJI) add3(this.separation, j, dx * scale, dy * scale, dz * scale);
       }
     }
+  }
+
+  /**
+   * Panic wave: what `receiver` takes from a neighbor it sees. A sender with
+   * panic p reaches out to reach x p, so a scared fish is felt farther away
+   * and the most scared one sets the limit. Inside that circle the receiver
+   * gets p minus distance / reach: every hop spends distance from the same
+   * budget, so a fish never gets more than its sender and the wave cannot
+   * echo back or grow. The receiver keeps the strongest one, not a sum, so
+   * several mildly scared neighbors do not add up to a scare.
+   * A receiver less scared than the sender also turns to the sender's
+   * heading, weighted by how much more scared the sender is. Heading only,
+   * not position: the sender is often between the receiver and the hunter.
+   */
+  _receivePanic(receiver, sender, distance, reach) {
+    const p = this.panic[sender];
+    if (!(p > 0) || !(reach > 0) || distance >= reach * p) return;
+    const received = p - distance / reach;
+    if (received > this.socialPanic[receiver]) this.socialPanic[receiver] = received;
+    const lead = p - this.panic[receiver];
+    if (lead <= 0) return;
+    const so = sender * 3;
+    const heading = normalize3(
+      this.velocities[so],
+      this.velocities[so + 1],
+      this.velocities[so + 2]
+    );
+    add3(this.followSums, receiver, heading[0] * lead, heading[1] * lead, heading[2] * lead);
+    if (lead > this.followStrength[receiver]) this.followStrength[receiver] = lead;
   }
 
   _crossSchoolPair(
@@ -909,11 +1029,25 @@ export class ExperimentSimulation {
     const relation = this.relationMatrix[actorSchool][targetSchool];
     if (relation !== 'pursuit') return;
     const actorRadii = this.derived.schools[actorSchool];
+    // The hunter's view cone gates both sensing and lock-on; outside it the
+    // prey is not hunted. The prey's own detection of the hunter, below, is
+    // not gated by it. dx points from the hunter to the prey.
+    let hunterSees = true;
+    if (actorRadii.huntCos > -Infinity) {
+      const ao = actor * 3;
+      const h = normalize3(
+        this.velocities[ao],
+        this.velocities[ao + 1],
+        this.velocities[ao + 2]
+      );
+      const facing = (dx * h[0] + dy * h[1] + dz * h[2]) / Math.max(distance, EPSILON);
+      hunterSees = facing >= actorRadii.huntCos;
+    }
     // Long range: cruise toward the prey school's centroid. The sense radius
     // is several times the lock radius, so predators close in smoothly from
     // afar instead of darting only once they are near.
     const senseRadius = actorRadii.huntSenseRadius;
-    if (distance2 <= senseRadius * senseRadius) {
+    if (hunterSees && distance2 <= senseRadius * senseRadius) {
       add3(
         this.predationSums,
         actor,
@@ -925,7 +1059,7 @@ export class ExperimentSimulation {
     }
 
     const lockRadius = actorRadii.lockRadius;
-    if (distance2 <= lockRadius * lockRadius) {
+    if (hunterSees && distance2 <= lockRadius * lockRadius) {
       const actorOffset = actor * 3;
       const speed = normalize3(
         this.velocities[actorOffset],
@@ -955,8 +1089,13 @@ export class ExperimentSimulation {
 
     // directThreat belongs to the prey and is proximity-driven. It does
     // not care whether this predator won target selection or is cooling down.
+    // In the panic wave a scared fish senses a hunter a little farther away.
+    const relations = this.config.relations;
     const preyDetection =
-      this.derived.schools[targetSchool].threatRadius;
+      this.derived.schools[targetSchool].threatRadius *
+      (relations.panicModel === 'wave'
+        ? 1 + (relations.panicSensingBoost ?? 0) * this.panic[target]
+        : 1);
     if (distance2 <= preyDetection * preyDetection) {
       this.threatCounts[target] += 1;
       // Distance falloff: without it, every fish in a small tank would sit
@@ -999,7 +1138,76 @@ export class ExperimentSimulation {
     }
   }
 
+  /**
+   * Fills each fish's list of its nearest same-school neighbors, at most
+   * perception.neighborLimit of them, from fish within its school's widest
+   * rule radius. A fish behind counts at BEHIND_PENALTY times its squared
+   * distance, so nearer fish ahead win (as in Reynolds' evoflock).
+   */
+  _rankNearest() {
+    const limit = Math.min(
+      this.nearestCapacity,
+      Math.max(0, Math.round(this.config.perception.neighborLimit ?? 0))
+    );
+    this.nearestLimit = limit;
+    if (limit <= 0) return;
+    this.nearestCounts.fill(0);
+    const reach2 = this.derived.schools.map((school) => {
+      const reach = Math.max(school.separationRadius, school.alignmentRadius, school.cohesionRadius);
+      return reach * reach;
+    });
+    const score = (i, dx, dy, dz, distance2) => {
+      const o = i * 3;
+      const ahead =
+        dx * this.velocities[o] + dy * this.velocities[o + 1] + dz * this.velocities[o + 2];
+      return ahead > 0 ? distance2 : distance2 * BEHIND_PENALTY;
+    };
+    this.hash.forEachPair((i, j) => {
+      if (this.schoolIds[i] !== this.schoolIds[j]) return;
+      const io = i * 3;
+      const jo = j * 3;
+      const dx = this.positions[jo] - this.positions[io];
+      const dy = this.positions[jo + 1] - this.positions[io + 1];
+      const dz = this.positions[jo + 2] - this.positions[io + 2];
+      const distance2 = dx * dx + dy * dy + dz * dz;
+      if (distance2 > reach2[this.schoolIds[i]]) return;
+      this._offerNearest(i, j, score(i, dx, dy, dz, distance2), limit);
+      this._offerNearest(j, i, score(j, -dx, -dy, -dz, distance2), limit);
+    });
+  }
+
+  // Keeps fish's list sorted by score, at most `limit` long.
+  _offerNearest(fish, other, value, limit) {
+    const base = fish * this.nearestCapacity;
+    let count = this.nearestCounts[fish];
+    if (count >= limit) {
+      if (value >= this.nearestScores[base + count - 1]) return;
+      count -= 1;
+    }
+    let slot = count;
+    while (slot > 0 && this.nearestScores[base + slot - 1] > value) {
+      this.nearestScores[base + slot] = this.nearestScores[base + slot - 1];
+      this.nearestIds[base + slot] = this.nearestIds[base + slot - 1];
+      slot -= 1;
+    }
+    this.nearestScores[base + slot] = value;
+    this.nearestIds[base + slot] = other;
+    this.nearestCounts[fish] = count + 1;
+  }
+
+  /** Whether `other` is among `fish`'s nearest neighbors (always, with no limit). */
+  _isNearest(fish, other) {
+    if (!(this.nearestLimit > 0)) return true;
+    const base = fish * this.nearestCapacity;
+    const count = this.nearestCounts[fish];
+    for (let k = 0; k < count; k += 1) {
+      if (this.nearestIds[base + k] === other) return true;
+    }
+    return false;
+  }
+
   _pairPasses(interactionsEnabled = true) {
+    this._rankNearest();
     this.hash.forEachPair((i, j) => {
       this.metricsState.pairCount += 1;
       const io = i * 3;
@@ -1041,7 +1249,8 @@ export class ExperimentSimulation {
   }
 
   /**
-   * Wall and obstacle avoidance, as in the original boids.
+   * Wall and obstacle avoidance, after the steer-to-avoid idea in Reynolds' 1987
+   * paper; the step-by-step search is this project's own.
    *
    * Cast a ray along the heading. If a surface is closer than the look-ahead
    * distance, turn the heading left and right (yaw) in angle steps until a
@@ -1286,6 +1495,51 @@ export class ExperimentSimulation {
     this.pursuitTargets[index] = next;
   }
 
+  /**
+   * Panic wave, one fish, one step. The input is the larger of two things:
+   * the direct part, a hunter within the threat radius (0 at its edge, 1 at
+   * contact) times a high gain and capped at 1, and the strongest panic
+   * received from neighbors it sees. Panic rises through a triangular FIR
+   * (panicRiseWeights), so each hop takes panicRiseTime and the wave moves
+   * at a speed you can watch, and it falls no faster than an exponential
+   * with time constant panicFadeTime, so it lingers after the hunter leaves.
+   * A linear filter falls as fast as it rises; the max with the slow fade is
+   * what makes it rise fast and fall slowly.
+   */
+  _updatePanicWave(index, dt) {
+    const relations = this.config.relations;
+    const direct = Math.min(
+      1,
+      Math.max(0, relations.panicDirectGain ?? 0) * this.threatLevel[index]
+    );
+    const input = Math.max(direct, this.socialPanic[index]);
+    const weights = this._panicWeights();
+    const base = index * PANIC_TAPS_MAX;
+    const head = this.panicTapHead;
+    this.panicTaps[base + head] = input;
+    let filtered = 0;
+    for (let k = 0; k < weights.length; k += 1) {
+      filtered +=
+        weights[k] *
+        this.panicTaps[base + ((head - k + PANIC_TAPS_MAX) % PANIC_TAPS_MAX)];
+    }
+    const fade = Math.exp(-dt / Math.max(relations.panicFadeTime ?? 0, EPSILON));
+    const panic = clamp(Math.max(filtered, this.panic[index] * fade), 0, 1);
+    this.panic[index] = panic;
+    return panic;
+  }
+
+  /** The rise filter's weights, rebuilt only when its length changes. */
+  _panicWeights() {
+    const seconds = this.config.relations.panicRiseTime ?? 0;
+    const dt = this.config.runtime.fixedDt ?? 1 / 60;
+    if (this._panicWeightsKey !== `${seconds}:${dt}`) {
+      this._panicWeightsKey = `${seconds}:${dt}`;
+      this._panicWeightsCache = panicRiseWeights(seconds, dt);
+    }
+    return this._panicWeightsCache;
+  }
+
   _steerFish(index, dt, interactionsEnabled = true) {
     if (this._isFrozen(index)) return;
     if (!this.alive[index]) return;
@@ -1303,8 +1557,11 @@ export class ExperimentSimulation {
     // The direct threat uses hysteresis: it latches when the hunter comes
     // within the startle radius and releases only beyond the release radius.
     const radii = this.derived.schools[schoolIndex];
+    const wave = relations.panicModel === 'wave';
     let panic = 0;
-    if (interactionsEnabled) {
+    if (interactionsEnabled && wave) {
+      panic = this._updatePanicWave(index, dt);
+    } else if (interactionsEnabled) {
       const threat = this.threatLevel[index];
       const wasLatched = this.directLatch[index] === 1;
       if (!wasLatched && threat >= radii.startleLevel) {
@@ -1359,7 +1616,7 @@ export class ExperimentSimulation {
     }
     // Scatter latch: enter above panicScatterEnter, leave only below
     // panicScatterExit. A single threshold flickers at the boundary.
-    if (interactionsEnabled && relations.scatterLatch !== false) {
+    if (interactionsEnabled && !wave && relations.scatterLatch !== false) {
       const enter = relations.panicScatterEnter ?? 1;
       const exit = relations.panicScatterExit ?? 0;
       if (this.scattering[index]) {
@@ -1395,14 +1652,16 @@ export class ExperimentSimulation {
       school.cohesionWeight *
       (this.scattering[index]
         ? 0
-        : Math.max(0, 1 - panic * relations.cohesionDrop)) *
+        : wave
+          ? 1
+          : Math.max(0, 1 - panic * relations.cohesionDrop)) *
       socialScale *
       (hunger ? hunger.cohesion : 1);
     // Receiver gain: a fish listens harder to its neighbors when they are
     // panicked and it is panicked too (neighbor panic x own panic), which lets
     // the wave push through layer by layer. This only strengthens alignment
     // steering; it does not raise panic, so it cannot feed itself.
-    const receiverBoost = interactionsEnabled && relations.emergencyAlignment !== false
+    const receiverBoost = interactionsEnabled && !wave && relations.emergencyAlignment !== false
       ? Math.min(
           1 + relations.alignmentReceiverBoost * this.neighborPanic[index] * panic,
           relations.alignmentReceiverMax
@@ -1445,7 +1704,16 @@ export class ExperimentSimulation {
 
     // Separation uses a higher safetySpeed under panic, so fleeing fish give
     // way to each other more strongly.
-    const safetySpeed = ruleMaxSpeed * (1 + 0.25 * panic);
+    // The panic wave leaves safetySpeed alone and raises the separation weight
+    // instead: 1 + K x panic^n, so the most scared fish burst apart and the
+    // effect falls off steeply away from them.
+    const safetySpeed = ruleMaxSpeed * (wave ? 1 : 1 + 0.25 * panic);
+    const separationWeight = wave
+      ? school.separationWeight *
+        (1 +
+          (relations.panicSeparationBoost ?? 0) *
+            panic ** (relations.panicSeparationPower ?? 2))
+      : school.separationWeight;
     steerToward(
       this.separation[offset],
       this.separation[offset + 1],
@@ -1457,9 +1725,9 @@ export class ExperimentSimulation {
       ruleMaxForce,
       STEER_SCRATCH
     );
-    fx += STEER_SCRATCH[0] * school.separationWeight;
-    fy += STEER_SCRATCH[1] * school.separationWeight;
-    fz += STEER_SCRATCH[2] * school.separationWeight;
+    fx += STEER_SCRATCH[0] * separationWeight;
+    fy += STEER_SCRATCH[1] * separationWeight;
+    fz += STEER_SCRATCH[2] * separationWeight;
     if (cohesionCount > 0) {
       applyRule(
         this.cohesionSums[offset] / cohesionCount - this.positions[offset],
@@ -1526,7 +1794,18 @@ export class ExperimentSimulation {
         ez * inverseEscape,
         relations.evadeWeight *
           directThreat *
-          (1 + (relations.evadePanicBoost ?? 0) * panic)
+          (wave ? 1 : 1 + (relations.evadePanicBoost ?? 0) * panic)
+      );
+    }
+    // Panic wave: turn to the heading of neighbors more scared than this
+    // fish (see _receivePanic). Only fish that sense the hunter themselves
+    // flee from it; the rest run the way the scared ones run.
+    if (wave && interactionsEnabled && this.followStrength[index] > 0) {
+      applyRule(
+        this.followSums[offset],
+        this.followSums[offset + 1],
+        this.followSums[offset + 2],
+        (relations.panicFollowWeight ?? 0) * this.followStrength[index]
       );
     }
 
@@ -1594,9 +1873,13 @@ export class ExperimentSimulation {
       // step's best candidate, which can be a different fish; earlier this read
       // it and computed the lead on the wrong fish.
       const distance = Math.sqrt(this._distance2(index, target));
+      // Time to cover the distance at the hunter's own (size-scaled) top
+      // speed, the same speed its steering aims at. Until 2026-12-01 this
+      // divided by the base maxSpeed, so a large hunter's lead was computed
+      // for a speed it does not swim at.
       const lookAhead = Math.min(
         this.config.locomotion.interceptLookAhead,
-        distance / Math.max(EPSILON, school.maxSpeed)
+        distance / Math.max(EPSILON, effectiveMaxSpeed(this.config, school))
       );
       const ix =
         this.positions[targetOffset] +
@@ -1706,14 +1989,13 @@ export class ExperimentSimulation {
       1
     );
     const angle = Math.acos(dot);
-    // Turning ability drops sharply while bursting: when prey dodges, the
-    // predator overshoots and circles back. This step's lock is read directly
-    // to avoid last step's locomotionStates.
-    const burstingNow = target >= 0 && this.alive[target];
+    // A locked hunter turns at its normal rate. It used to turn at 0.4 of it
+    // (burstTurnFactor, removed 2026-12-01; see experiment-config.js).
     const turnSpeed =
       effectiveTurnSpeed(this.config, school) *
-      (burstingNow ? this.config.locomotion.burstTurnFactor : 1) *
-      (1 + this.panic[index] * this.config.relations.panicTurnBoost);
+      (this.config.relations.panicModel === 'wave'
+        ? 1
+        : 1 + this.panic[index] * this.config.relations.panicTurnBoost);
     const turnAlpha =
       angle <= EPSILON
         ? 1
@@ -2208,16 +2490,18 @@ export class ExperimentSimulation {
   }
 
   /**
-   * Incidental prey: a fish too small to be worth chasing (size ratio above
-   * KMax) that happens to be within reach.
+   * Prey at the mouth that is not the locked target: any fish this predator
+   * hunts, and, while incidentalCapture is on, a fish too small to be worth
+   * chasing (size ratio above KMax). Nearest wins.
    *
-   * No lock and no chase, only "it is already at the mouth". This fills a
+   * No lock and no chase, only "it is already at the mouth". The too-small
+   * case fills a
    * real gap: a large fish's active prey is only the school with size ratio
    * in [k, KMax], and once metabolism scales with size that school alone
    * cannot feed it. A whale does not chase a single krill, but swallows krill
    * as it swims through a cloud.
    */
-  _findIncidentalPrey(predator) {
+  _findIncidentalPrey(predator, incidentalOn = true) {
     const predatorSchool = this.schoolIds[predator];
     const predatorConf = this.config.schools[predatorSchool];
     const kMax = this.config.relations.KMax;
@@ -2233,8 +2517,15 @@ export class ExperimentSimulation {
       const otherSchool = this.schoolIds[other];
       if (otherSchool === predatorSchool) return;
       const otherConf = this.config.schools[otherSchool];
-      // Only prey too small to be targeted; normal prey goes through the lock.
-      if (predatorConf.size / otherConf.size <= kMax) return;
+      // Anything the mouth touches counts (2026-12-01). Normal prey used to be
+      // eaten only when it was the locked target, so a hunter lunging through
+      // a school ate nothing it brushed on the way. The lock decides where to
+      // swim, not what can be eaten. Prey too small to be hunted is swallowed
+      // only while incidentalCapture is on.
+      const hunts =
+        relationBetween(predatorConf, otherConf, this.config.relations) === 'pursuit';
+      const tooSmall = predatorConf.size / otherConf.size > kMax;
+      if (!hunts && !(tooSmall && incidentalOn)) return;
       const radius = captureRadius(this.config, predatorConf, otherConf);
       const oo = other * 3;
       const dx = this.positions[oo] - this.positions[po];
@@ -2317,8 +2608,8 @@ export class ExperimentSimulation {
         const dz = this.positions[lo + 2] - this.positions[po0 + 2];
         if (dx * dx + dy * dy + dz * dz <= r * r) prey = locked;
       }
-      if (prey < 0 && incidentalOn) {
-        prey = this._findIncidentalPrey(predator);
+      if (prey < 0) {
+        prey = this._findIncidentalPrey(predator, incidentalOn);
         incidental = prey >= 0;
       }
       if (prey < 0 || !this.alive[prey]) continue;
@@ -2382,6 +2673,7 @@ export class ExperimentSimulation {
     this.hash.build(this.positions, this.alive, this.count);
     this._easeChamberScales(dt);
     this._pairPasses();
+    this.panicTapHead = (this.panicTapHead + 1) % PANIC_TAPS_MAX;
     for (let index = 0; index < this.count; index += 1) {
       this._steerFish(index, dt * this._timeScaleFor(index));
     }

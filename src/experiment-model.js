@@ -56,6 +56,16 @@ export function visualLength(size, visual) {
 
 const unit = (value) => Math.min(1, Math.max(0, value));
 
+/**
+ * Cosine of half a view cone given as a full angle in degrees. A neighbor is
+ * seen when the cosine between the heading and the direction to it is at
+ * least this. 360 or more (or a missing value) sees all round: -Infinity.
+ */
+export function fovCos(degrees) {
+  if (!Number.isFinite(degrees) || degrees >= 360) return -Infinity;
+  return Math.cos((Math.max(0, degrees) * Math.PI) / 360);
+}
+
 export function deriveSchool(config, school) {
   const count = Math.max(1, Math.round(school.count));
   const desired = Math.min(
@@ -88,6 +98,7 @@ export function deriveSchool(config, school) {
     alignmentRadius: Math.max(EPSILON, school.alignmentRadius),
     separationRadius: Math.max(EPSILON, school.separationRadius),
     alarmRadius: Math.max(EPSILON, school.alarmRadius),
+    panicReach: Math.max(EPSILON, school.panicReach ?? school.alarmRadius),
     relayRadius: Math.max(0, school.relayRadius),
     threatRadius: Math.max(EPSILON, school.threatRadius),
     startleRadius: Math.max(0, school.startleRadius),
@@ -100,6 +111,12 @@ export function deriveSchool(config, school) {
     relayLevel: unit(1 - Math.max(0, school.relayRadius) / alarmRadius),
     startleLevel: unit(1 - Math.max(0, school.startleRadius) / threatRadius),
     releaseLevel: unit(1 - Math.max(0, school.releaseRadius) / threatRadius),
+    // One view cone per mechanism, as cosine thresholds (see fovCos).
+    separationCos: fovCos(school.separationFov),
+    alignmentCos: fovCos(school.alignmentFov),
+    cohesionCos: fovCos(school.cohesionFov),
+    huntCos: fovCos(school.huntFov),
+    panicCos: fovCos(school.panicFov),
   };
 }
 
@@ -118,7 +135,14 @@ export function deriveExperiment(config) {
       value.alarmRadius,
       value.threatRadius,
       value.lockRadius,
-      value.signalRadius
+      value.signalRadius,
+      // The panic wave reaches panicReach and senses a hunter a little
+      // farther than the threat radius. Pulse mode leaves the cell size as
+      // it was.
+      config.relations?.panicModel === 'wave' ? value.panicReach : 0,
+      config.relations?.panicModel === 'wave'
+        ? value.threatRadius * (1 + Math.max(0, config.relations.panicSensingBoost ?? 0))
+        : 0
     );
     // The hunting sense radius is left out on purpose: it is several cells
     // wide, and cells that big would make every pair test slower. Prey beyond

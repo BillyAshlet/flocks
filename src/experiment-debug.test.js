@@ -34,21 +34,24 @@ test('range zoom remains inside safety bounds near an edge', () => {
   );
 });
 
-test('boid editor keeps each radius control beside its school weight', () => {
+test('boid editor keeps each radius beside its own field of view and its weight', () => {
   const sections = Object.fromEntries(
     SCHOOL_SECTIONS.map((section) => [section.title, section])
   );
   assert.deepEqual(sections['分离 · Separation'].fields, [
     'separationRadius',
+    'separationFov',
     'separationWeight',
   ]);
   assert.deepEqual(sections['对齐 · Alignment'].fields, [
     'alignmentRadius',
+    'alignmentFov',
     'alignmentWeight',
   ]);
   assert.deepEqual(sections['凝聚 · Cohesion'].fields, [
     'cohesionRadius',
     'targetNeighbors',
+    'cohesionFov',
     'cohesionWeight',
   ]);
   assert.equal(

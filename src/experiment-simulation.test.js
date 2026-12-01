@@ -3,8 +3,8 @@ import { sceneClearance } from './distance-field.js';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createDefaultConfig } from './experiment-config.js';
-import { energyCapacityFor, relationForRatio } from './experiment-model.js';
-import { ExperimentSimulation } from './experiment-simulation.js';
+import { deriveExperiment, energyCapacityFor, relationForRatio } from './experiment-model.js';
+import { ExperimentSimulation, panicRiseWeights } from './experiment-simulation.js';
 
 function smallSimulation(mode = 'steady', seed = 1001, withScene = false) {
   const config = createDefaultConfig();
@@ -697,8 +697,9 @@ test('a fish heading at a wall within look-ahead turns away; far from it, nothin
 
 test('cohesion targets the weighted center of neighbors, fractions included', () => {
   const simulation = smallSimulation('steady', 20260917);
-  simulation.config.perception.fovDegrees = 360;
+  simulation.config.schools[0].cohesionFov = 360;
   simulation.config.perception.cohesionFalloff = 'inverse';
+  simulation.derived = deriveExperiment(simulation.config);
   const [a, b, c] = [0, 1, 2];
   place(simulation, a, 0.9, 0.2, 0.1);
   place(simulation, b, 1.0, 0.25, 0.1);
@@ -823,4 +824,150 @@ test('a plankton request under one bite still takes one bite', () => {
   const o = particle * 3;
   const taken = field.take(field.positions[o], field.positions[o + 1], field.positions[o + 2], 0.4);
   assert.equal(taken, 1);
+});
+
+test('each rule reads only neighbors inside its own view cone', () => {
+  const simulation = smallSimulation('steady', 20261201);
+  const school = simulation.config.schools[0];
+  Object.assign(school, { separationFov: 360, alignmentFov: 91, cohesionFov: 197 });
+  simulation.derived = deriveExperiment(simulation.config);
+  const [a, b] = [0, 1];
+  // a heads +x; b is straight to its side (90 degrees off the heading).
+  place(simulation, a, 0.9, 0.2, 0.1);
+  place(simulation, b, 0.9, 0.25, 0.1);
+  for (const index of [a, b]) {
+    simulation.velocities[index * 3] = 0.2;
+    simulation.velocities[index * 3 + 1] = 0;
+    simulation.velocities[index * 3 + 2] = 0;
+  }
+  simulation._clearAccumulators();
+  const d = [0, 1, 2].map((k) => simulation.positions[b * 3 + k] - simulation.positions[a * 3 + k]);
+  const distance2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2;
+  simulation._sameSchoolPair(a, b, ...d, distance2, false);
+  // 90 degrees is outside a 91-degree alignment cone (half 45.5) but inside
+  // the 197-degree cohesion cone and the all-round separation.
+  assert.equal(simulation.alignmentCounts[a], 0);
+  assert.ok(simulation.cohesionCounts[a] > 0);
+  assert.notEqual(simulation.separation[a * 3 + 1], 0);
+});
+
+test('a hunter does not sense prey outside its hunting cone', () => {
+  const simulation = smallSimulation('steady', 20261202);
+  const hunter = simulation.schoolIds.indexOf(2);
+  const prey = simulation.schoolIds.indexOf(0);
+  const hunterSchool = simulation.config.schools[2];
+  hunterSchool.huntSenseRadius = 1;
+  hunterSchool.lockRadius = 0.5;
+  // The hunter heads +x; the prey sits right behind it.
+  place(simulation, hunter, 1, 0, 0);
+  place(simulation, prey, 0.8, 0, 0);
+  simulation.velocities.set([0.2, 0, 0], hunter * 3);
+  const sense = (fov) => {
+    hunterSchool.huntFov = fov;
+    simulation.derived = deriveExperiment(simulation.config);
+    simulation.relationMatrix[2][0] = 'pursuit';
+    simulation._clearAccumulators();
+    simulation._directedRelation(hunter, prey, -0.2, 0, 0, 0.2, 0.04);
+    return simulation.predationCounts[hunter];
+  };
+  assert.equal(sense(360), 1);
+  assert.equal(sense(200), 0);
+});
+
+test('the rules read only the nearest neighborLimit fish, ahead first', () => {
+  const simulation = smallSimulation('steady', 20261203);
+  simulation.config.perception.neighborLimit = 2;
+  const school = simulation.config.schools[0];
+  Object.assign(school, { separationFov: 360, alignmentFov: 360, cohesionFov: 360, cohesionRadius: 1 });
+  simulation.derived = deriveExperiment(simulation.config);
+  const range = simulation.schoolRanges[0];
+  const [a, b, c, d] = [range.start, range.start + 1, range.start + 2, range.start + 3];
+  // a heads +x. b is 0.10 ahead, c 0.09 behind (counts as 0.09 * sqrt 2 =
+  // 0.127), d 0.15 ahead. Nearest two, ahead first: b, then c.
+  place(simulation, a, 1, 0.2, 0.1);
+  place(simulation, b, 1.1, 0.2, 0.1);
+  place(simulation, c, 0.91, 0.2, 0.1);
+  place(simulation, d, 1.15, 0.2, 0.1);
+  for (let i = range.start; i < range.end; i += 1) {
+    if (![a, b, c, d].includes(i)) place(simulation, i, -1 - i, -0.5, -0.3);
+    simulation.velocities.set([0.2, 0, 0], i * 3);
+  }
+  simulation.hash.cellSize = 1;
+  simulation.hash.build(simulation.positions, simulation.alive, simulation.count);
+  simulation._rankNearest();
+  assert.equal(simulation._isNearest(a, b), true);
+  assert.equal(simulation._isNearest(a, c), true);
+  assert.equal(simulation._isNearest(a, d), false);
+  // No limit: everyone in range counts.
+  simulation.config.perception.neighborLimit = 0;
+  simulation._rankNearest();
+  assert.equal(simulation._isNearest(a, d), true);
+});
+
+test('the panic rise filter is a triangular window that sums to 1', () => {
+  const weights = Array.from(panicRiseWeights(0.117, 1 / 60), (w) => Math.round(w * 16));
+  assert.deepEqual(weights, [1, 2, 3, 4, 3, 2, 1]);
+  const sum = panicRiseWeights(0.3, 1 / 60).reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(sum - 1) < 1e-6);
+  assert.equal(panicRiseWeights(0, 1 / 60).length, 1);
+});
+
+test('panic wave: each hop spends distance from one budget, and only the more scared are followed', () => {
+  const simulation = smallSimulation('steady', 20261202);
+  simulation.config.relations.panicModel = 'wave';
+  const [a, b, c] = [0, 1, 2];
+  const reach = 1;
+  simulation._clearAccumulators();
+  simulation.panic.fill(0);
+  simulation.panic[a] = 1;
+  simulation.velocities.set([0.3, 0, 0], a * 3);
+  simulation._receivePanic(b, a, 0.25, reach);
+  assert.ok(Math.abs(simulation.socialPanic[b] - 0.75) < 1e-6);
+  assert.ok(simulation.followStrength[b] > 0.99);
+  assert.ok(simulation.followSums[b * 3] > 0);
+  // b, now at 0.75, passes on 0.75 - 0.25 to c: 1 - (0.25 + 0.25) / reach.
+  simulation.panic[b] = simulation.socialPanic[b];
+  simulation._receivePanic(c, b, 0.25, reach);
+  assert.ok(Math.abs(simulation.socialPanic[c] - 0.5) < 1e-6);
+  // Back toward a, b gives less than a already has, and a does not follow b.
+  simulation._receivePanic(a, b, 0.25, reach);
+  assert.ok(simulation.socialPanic[a] < simulation.panic[a]);
+  assert.equal(simulation.followStrength[a], 0);
+  // Out of the sender's reach (reach x panic), nothing arrives.
+  simulation._clearAccumulators();
+  simulation._receivePanic(c, b, 0.8, reach);
+  assert.equal(simulation.socialPanic[c], 0);
+});
+
+test('panic wave rises through the filter in its window and falls no faster than the fade', () => {
+  const simulation = smallSimulation('steady', 20261202);
+  Object.assign(simulation.config.relations, {
+    panicModel: 'wave',
+    panicDirectGain: 2,
+    panicRiseTime: 7 / 60,
+    panicFadeTime: 0.75,
+  });
+  simulation.config.runtime.fixedDt = 1 / 60;
+  const fish = 0;
+  const dt = 1 / 60;
+  simulation.panic.fill(0);
+  simulation.panicTaps.fill(0);
+  const rise = [];
+  for (let step = 0; step < 8; step += 1) {
+    simulation.panicTapHead = (simulation.panicTapHead + 1) % 64;
+    simulation.socialPanic[fish] = 0;
+    simulation.threatLevel[fish] = 0.6; // x gain 2, capped at 1
+    rise.push(simulation._updatePanicWave(fish, dt));
+  }
+  assert.ok(Math.abs(rise[0] - 1 / 16) < 1e-6);
+  assert.ok(rise[6] > 0.999);
+  assert.ok(rise[2] - rise[1] > rise[1] - rise[0], 'S-shaped: speeds up first');
+  simulation.threatLevel[fish] = 0;
+  simulation.panicTapHead = (simulation.panicTapHead + 1) % 64;
+  const after = simulation._updatePanicWave(fish, dt);
+  assert.ok(Math.abs(after - Math.exp(-dt / 0.75)) < 1e-6);
+});
+
+test('the panic wave is the default panic model', () => {
+  assert.equal(createDefaultConfig().relations.panicModel, 'wave');
 });

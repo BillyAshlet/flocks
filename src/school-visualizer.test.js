@@ -96,11 +96,11 @@ test('blind cone appears only with a real field of view', () => {
   const visualizer = new SchoolVisualizer(fakeScene());
   const layers = [{ blindCone: true }, {}];
 
-  config.perception.fovDegrees = 360;
+  config.schools[0].cohesionFov = 360;
   visualizer.update(simulation, config, layers);
   assert.equal(visualizer.overlays[0].blindCone.visible, false);
 
-  config.perception.fovDegrees = 300;
+  config.schools[0].cohesionFov = 300;
   visualizer.update(simulation, config, layers);
   assert.equal(visualizer.overlays[0].blindCone.visible, true);
   assert.ok(Math.abs(visualizer.overlays[0].blindAngle - Math.PI / 6) < 1e-9);
@@ -132,7 +132,7 @@ test('look-ahead ray is faint when clear and cut at a hit; the turn arrow shows 
 
 test('panel rows map to the visuals they shape', () => {
   assert.deepEqual(visualsForField('targetNeighbors'), ['cohesion']);
-  assert.deepEqual(visualsForPath('perception.fovDegrees'), ['blindCone']);
+  assert.deepEqual(visualsForField('cohesionFov'), ['blindCone']);
   assert.deepEqual(visualsForField('huntSenseRadius'), ['farSense']);
   assert.deepEqual(visualsForField('lockRadius'), ['nearLock']);
   assert.deepEqual(visualsForField('threatRadius'), ['threat']);
@@ -155,9 +155,9 @@ test('tiers offer visuals together with the rows that switch them', () => {
     'farSense',
     'nearLock',
     'threat',
-    'startle',
-    'alarm',
-    'relay',
   ]);
-  assert.deepEqual(offered(6), VISUAL_KEYS);
+  // The pulse panic model's radii are hidden while the wave runs, so their
+  // spheres are not offered either (tiers.js: PULSE_ONLY_SCHOOL_FIELDS).
+  const pulseOnly = ['startle', 'release', 'alarm', 'relay', 'signal'];
+  assert.deepEqual(offered(6), VISUAL_KEYS.filter((key) => !pulseOnly.includes(key)));
 });

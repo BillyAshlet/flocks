@@ -20,6 +20,7 @@ import {
 } from './school-visualizer.js';
 import { panelGroup, parameterCategory } from './parameter-categories.js';
 import { mechanismFor, MECHANISMS } from './mechanisms.js';
+import { createFovGlyph } from './fov-glyph.js';
 
 // The read-only "actual radius" rows switch the same spheres as their factors.
 const VISUAL_FOR_DERIVED_RADIUS = {
@@ -85,7 +86,7 @@ const PROJECTS = {
   },
 };
 
-const HUNTING_FIELDS = new Set(['huntSenseRadius', 'lockRadius']);
+const HUNTING_FIELDS = new Set(['huntSenseRadius', 'lockRadius', 'huntFov']);
 // Maps the tier-1 figure's rule toggles to their school-editor folder keys.
 const RULE_FOLDER_KEYS = {
   separation: 'school:分离 · Separation',
@@ -109,20 +110,20 @@ export const SCHOOL_SECTIONS = [
     // reached the panel.
     fields: ['grazeRate', 'metabolismMultiplier'],
   },
-  // Each rule's radius sits beside its weight. The cohesion folder also holds
+  // Each rule's radius sits beside its own field of view and its weight. The cohesion folder also holds
   // the switch for how the cohesion radius is set; only the field that mode
   // uses is shown (see radiusFieldShown).
   {
     title: '分离 · Separation',
-    fields: ['separationRadius', 'separationWeight'],
+    fields: ['separationRadius', 'separationFov', 'separationWeight'],
   },
   {
     title: '对齐 · Alignment',
-    fields: ['alignmentRadius', 'alignmentWeight'],
+    fields: ['alignmentRadius', 'alignmentFov', 'alignmentWeight'],
   },
   {
     title: '凝聚 · Cohesion',
-    fields: ['cohesionRadius', 'targetNeighbors', 'cohesionWeight'],
+    fields: ['cohesionRadius', 'targetNeighbors', 'cohesionFov', 'cohesionWeight'],
     derivedRadius: 'cohesionRadius',
     globalPaths: ['perception.radiusMode'],
   },
@@ -130,7 +131,7 @@ export const SCHOOL_SECTIONS = [
   // shows only once its tier has the mechanism.
   {
     title: '捕猎 · Hunting',
-    fields: ['huntSenseRadius', 'lockRadius'],
+    fields: ['huntSenseRadius', 'lockRadius', 'huntFov'],
   },
   {
     title: '恐慌 · Panic',
@@ -140,7 +141,9 @@ export const SCHOOL_SECTIONS = [
       'releaseRadius',
       'alarmRadius',
       'relayRadius',
+      'panicReach',
       'signalRadius',
+      'panicFov',
     ],
   },
   {
@@ -247,6 +250,8 @@ export function createExperimentDebug({
   const folderApis = new WeakMap();
   // Parameter path -> its row, for opening a slider from a formula symbol.
   let rowsByPath = new Map();
+  // Cone drawings under field-of-view rows, re-read in update().
+  let fovGlyphs = [];
   let targetRow = null;
   let adjustingFolds = false;
   const dashboard = document.createElement('section');
@@ -420,6 +425,10 @@ export function createExperimentDebug({
     const defaultValue =
       configuredDefault === undefined ? parent[key] : configuredDefault;
     let binding = null;
+    // A field-of-view row carries a small drawing of its cone underneath.
+    const mechanism = key.endsWith('Fov') ? mechanismFor(spec.path) : null;
+    const glyph = mechanism ? createFovGlyph(MECHANISMS[mechanism].color) : null;
+    if (glyph) fovGlyphs.push({ glyph, read: () => parent[key] });
 
     function bindingOptions(index) {
       const options = { label: t(spec.label) };
@@ -525,6 +534,14 @@ export function createExperimentDebug({
       if (isIntroducedSpec(spec)) colorFolder(folder, spec);
       rowsByPath.set(spec.path, binding.element);
       wireVisualRow(binding.element, visualKeysForSpec(spec));
+      if (glyph) {
+        // Inside the row, on a line of its own: as a sibling the panel
+        // library put it after the next row.
+        binding.element.classList.add('has-fov-glyph');
+        binding.element.append(glyph.element);
+        glyph.set(parent[key]);
+        binding.on('change', () => glyph.set(parent[key]));
+      }
     }
 
     function rebuildBinding() {
@@ -1107,6 +1124,7 @@ export function createExperimentDebug({
     shownVisuals = allVisualLayers(false);
     leafFolders = [];
     rowsByPath = new Map();
+    fovGlyphs = [];
     targetRow = null;
     const scope = controller.panelScope;
     if (!scope) addProjectSwitcher();
@@ -1158,6 +1176,9 @@ export function createExperimentDebug({
   function update(nowMs) {
     if (nowMs - lastUpdate < 120) return;
     lastUpdate = nowMs;
+    // The Tier 1 figure and the reset buttons change cones without a change
+    // event on the row, so the drawings re-read their value here.
+    for (const { glyph, read } of fovGlyphs) glyph.set(read());
     const metrics = simulation.metrics();
     const fx = vfxStats();
     const meta = PROJECTS[metrics.project] ?? PROJECTS.aquarium;

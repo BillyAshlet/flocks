@@ -297,7 +297,6 @@ const DICT = {
   '能量罐→体型指数': ['capacity → size exponent', '能量罐 → 体型指数'],
   冲刺代谢按体型缩放: ['burst metabolism scales with size', '冲刺代谢按体型缩放'],
   '冲刺力预算 ×': ['burst force budget ×', '冲刺力预算 ×'],
-  '冲刺转向 ×': ['burst turn ×', '冲刺转向 ×'],
   '冲刺时社交压低 ×': ['social suppression while bursting ×', '冲刺时社交压低 ×'],
   力竭速度倍率: ['exhausted speed ×', '力竭速度倍率'],
   '孤注一掷·进入能量比': ['desperation · enter energy ratio', '孤注一掷 · 进入能量比'],

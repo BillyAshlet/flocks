@@ -39,6 +39,8 @@ function withoutPanic(config) {
     school.startleRadius = 0;
     school.relayRadius = 0;
   }
+  // And the panic wave: no direct panic, so nothing starts one.
+  config.relations.panicDirectGain = 0;
 }
 
 // Finer mechanisms that arrive only in the final tier, where each has its
@@ -58,13 +60,101 @@ function withoutTraits(config) {
   config.traits.enabled = false;
 }
 
+// Billy's tuned Gold (2026-11-30), shared by every tier. Forward cone +
+// uniform cohesion + alignment > separation so the school streams in waves
+// instead of collapsing into static balls; time runs at 0.9x.
+// Tiers 1 to 4 also take the tank and head count it was tuned in: a larger
+// tank (was 2 x 1.2 x 0.8) gives the waves room to stretch. Tiers 5 and 6
+// keep their own big tank and counts, which have three species and plankton
+// to hold (keepTank).
+function withTunedGold(config, { keepTank = false } = {}) {
+  const gold = config.schools.find((school) => school.id === 'gold');
+  if (!keepTank) {
+    // 5.1 x 3.05 x 1.9 set by Billy 2026-12-01 in the panel (was 3.3 x 1.9 x
+    // 0.95): with the nearest-neighbor limit, schools split into groups that
+    // need the room.
+    Object.assign(config.tank, { width: 5.1, height: 3.05, depth: 1.9 });
+    gold.count = 500;
+  }
+  config.runtime.timeScale = 0.9;
+  Object.assign(gold, {
+    cruiseSpeed: 0.23,
+    maxSpeed: 0.46,
+    turnSpeed: 2.8,
+    separationRadius: 0.12,
+    separationWeight: 0.85,
+    alignmentRadius: 0.221,
+    // 2.5 (was 1.25) and cohesionFov 120 below, Billy 2026-12-01, to make
+    // schools longer: measured on Red alone in tier 3, the longest axis over
+    // the second went from 1.69 to 1.98 and groups of 8+ from 2.0 to 3.0.
+    alignmentWeight: 2.5,
+    cohesionRadius: 0.3,
+    cohesionWeight: 0.4,
+  });
+  // View cones: separation and alignment as in Reynolds' OpenSteer boids;
+  // cohesion narrowed from its 197 to 120, so a fish moves toward the fish
+  // ahead of it and schools string out. Panic keeps the 200 degrees the
+  // single shared cone had when Gold was tuned. That cone was global, so
+  // every school takes these, not only Gold.
+  for (const school of config.schools) {
+    Object.assign(school, {
+      separationFov: 270,
+      alignmentFov: 91,
+      cohesionFov: 120,
+      huntFov: 360,
+      panicFov: 200,
+    });
+  }
+  Object.assign(config.perception, {
+    separationFalloff: 'inverse',
+    cohesionFalloff: 'uniform',
+  });
+  Object.assign(config.locomotion, {
+    maxForce: 5.2,
+    avoidanceLookAhead: 0.23,
+    avoidanceAngleStep: 18,
+    avoidanceWeight: 1,
+    maxPitchDegrees: 57,
+  });
+}
+
+// Every other species is Gold at another body length, not tuned by hand
+// (provisional, 2026-11-30). Radii are distances, so they grow with length;
+// weights and the field of view are proportions and stay the same. Speeds and
+// turning start from Gold's: the trait exponents (quarter-power scaling) turn
+// them into the species' own.
+function withSchoolsScaledFromGold(config) {
+  const gold = config.schools.find((school) => school.id === 'gold');
+  for (const school of config.schools) {
+    if (school === gold) continue;
+    const length = school.size / gold.size;
+    const scaled = (radius) => Number((radius * length).toFixed(3));
+    Object.assign(school, {
+      separationRadius: scaled(gold.separationRadius),
+      alignmentRadius: scaled(gold.alignmentRadius),
+      cohesionRadius: scaled(gold.cohesionRadius),
+      separationWeight: gold.separationWeight,
+      alignmentWeight: gold.alignmentWeight,
+      cohesionWeight: gold.cohesionWeight,
+      separationFov: gold.separationFov,
+      alignmentFov: gold.alignmentFov,
+      cohesionFov: gold.cohesionFov,
+      huntFov: gold.huntFov,
+      panicFov: gold.panicFov,
+      cruiseSpeed: gold.cruiseSpeed,
+      maxSpeed: gold.maxSpeed,
+      turnSpeed: gold.turnSpeed,
+    });
+  }
+}
+
 // Panel paths. An entry ending in `*` matches every path with that prefix.
 const BASICS = [
   'runtime.timeScale',
   'runtime.seed',
   'runtime.randomizeSeed',
   'runtime.spawnMode',
-  'perception.fovDegrees',
+  'perception.neighborLimit',
   'perception.cohesionFalloff',
   'locomotion.avoidance*',
   // Tank size from tier 1: the page's radius formula uses the tank volume,
@@ -109,6 +199,35 @@ const PANIC_FINE = [
   'relations.cohesionDrop',
   'relations.panicTurnBoost',
   'relations.panicMinTrigger',
+];
+// The pulse panic model's knobs (relations.panicModel 'pulse'). The wave
+// replaced it on 2026-12-02 (see experiment-config.js); until the pulse code
+// is deleted its knobs are hidden in every tier, tier 6 included, along with
+// the switch back to it. Its per-species radii likewise.
+const PULSE_ONLY = [
+  'relations.panicModel',
+  'relations.panicRiseRate',
+  'relations.panicDecayRate',
+  'relations.panicTurnBoost',
+  'relations.panicMinTrigger',
+  'relations.panicScatter*',
+  'relations.scatterLatch',
+  'relations.holdTime',
+  'relations.refractoryTime',
+  'relations.signalDecayTime',
+  'relations.signalThreshold',
+  'relations.cohesionDrop',
+  'relations.evadePanicBoost',
+  'relations.emergencyAlignment*',
+  'relations.alignmentSource*',
+  'relations.alignmentReceiver*',
+];
+const PULSE_ONLY_SCHOOL_FIELDS = [
+  'startleRadius',
+  'releaseRadius',
+  'alarmRadius',
+  'relayRadius',
+  'signalRadius',
 ];
 // Body size slows sustained speed and turning; arrives with species.
 const TRAITS = ['traits.*'];
@@ -176,6 +295,9 @@ const REYNOLDS_FIELDS = [
   'separationRadius',
   'alignmentRadius',
   'cohesionRadius',
+  'separationFov',
+  'alignmentFov',
+  'cohesionFov',
   'separationWeight',
   'alignmentWeight',
   'cohesionWeight',
@@ -187,8 +309,8 @@ const ENERGY_FIELDS = ['grazeRate', 'metabolismMultiplier'];
 // radius and the heading signal radius wait for tier 6, which shows every
 // field: one only stops a fish flickering at the edge, the other belongs to
 // copying headings.
-const HUNT_FIELDS = ['huntSenseRadius', 'lockRadius'];
-const PANIC_FIELDS = ['threatRadius', 'startleRadius', 'alarmRadius', 'relayRadius'];
+const HUNT_FIELDS = ['huntSenseRadius', 'lockRadius', 'huntFov'];
+const PANIC_FIELDS = ['threatRadius', 'startleRadius', 'alarmRadius', 'relayRadius', 'panicReach', 'panicFov'];
 
 
 export const TIERS = [
@@ -200,33 +322,7 @@ export const TIERS = [
       withoutEcology(config);
       withoutPredation(config);
       withoutTraits(config);
-      // Compact tank + forward cone + uniform cohesion + alignment > separation
-      // so the school streams in waves instead of collapsing into static balls.
-      Object.assign(config.tank, { width: 2, height: 1.2, depth: 0.8 });
-      Object.assign(config.schools[0], {
-        count: 500,
-        cruiseSpeed: 0.23,
-        maxSpeed: 0.46,
-        turnSpeed: 2.8,
-        separationRadius: 0.12,
-        separationWeight: 0.85,
-        alignmentRadius: 0.221,
-        alignmentWeight: 1.25,
-        cohesionRadius: 0.3,
-        cohesionWeight: 0.4,
-      });
-      Object.assign(config.perception, {
-        fovDegrees: 200,
-        separationFalloff: 'inverse',
-        cohesionFalloff: 'uniform',
-      });
-      Object.assign(config.locomotion, {
-        maxForce: 5.2,
-        avoidanceLookAhead: 0.23,
-        avoidanceWeight: 1,
-        avoidanceAngleStep: 18,
-        maxPitchDegrees: 57,
-      });
+      withTunedGold(config);
     },
     globals: BASICS,
     schoolFields: [...REYNOLDS_FIELDS, 'size', 'cruiseSpeed', 'maxSpeed', 'turnSpeed'],
@@ -238,6 +334,8 @@ export const TIERS = [
       keepSchools(config, ['gold', 'red']);
       withoutEcology(config);
       withoutPredation(config);
+      withTunedGold(config);
+      withSchoolsScaledFromGold(config);
     },
     globals: [...BASICS, ...TRAITS],
     schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS],
@@ -252,6 +350,8 @@ export const TIERS = [
       keepSchools(config, ['gold', 'red']);
       withoutEcology(config);
       withoutPanic(config);
+      withTunedGold(config);
+      withSchoolsScaledFromGold(config);
     },
     globals: [...BASICS, ...TRAITS, ...PREDATION],
     schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS, ...HUNT_FIELDS],
@@ -264,6 +364,8 @@ export const TIERS = [
       keepSchools(config, ['gold', 'red']);
       withoutEcology(config);
       withoutDetails(config);
+      withTunedGold(config);
+      withSchoolsScaledFromGold(config);
     },
     globals: [...BASICS, ...TRAITS, ...PREDATION, ...PANIC],
     hidden: [...DETAILS, ...PANIC_FINE],
@@ -275,6 +377,8 @@ export const TIERS = [
     title: 'Energy and plankton',
     configure(config) {
       withoutDetails(config);
+      withTunedGold(config, { keepTank: true });
+      withSchoolsScaledFromGold(config);
     },
     globals: [...BASICS, ...TRAITS, ...PREDATION, ...PANIC, ...FOOD_WEB, ...ECOLOGY],
     hidden: [...DETAILS, ...PANIC_FINE, ...ECOLOGY_FINE],
@@ -290,7 +394,10 @@ export const TIERS = [
   {
     number: 6,
     title: 'Full ecosystem',
-    configure() {},
+    configure(config) {
+      withTunedGold(config, { keepTank: true });
+      withSchoolsScaledFromGold(config);
+    },
     // null = no filter: every parameter, and schools can be added or removed.
     globals: null,
     schoolFields: null,
@@ -323,9 +430,11 @@ function visibility(tier) {
   return {
     global: (spec) =>
       (tier.globals === null || matchesPath(tier.globals, spec.path)) &&
-      !matchesPath(tier.hidden ?? [], spec.path),
+      !matchesPath(tier.hidden ?? [], spec.path) &&
+      !matchesPath(PULSE_ONLY, spec.path),
     schoolField: (field) =>
-      tier.schoolFields === null || tier.schoolFields.includes(field),
+      (tier.schoolFields === null || tier.schoolFields.includes(field)) &&
+      !PULSE_ONLY_SCHOOL_FIELDS.includes(field),
   };
 }
 

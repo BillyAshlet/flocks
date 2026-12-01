@@ -296,17 +296,17 @@ test('school metabolism multiplier scales basal and burst drain together', () =>
       1e-12
   );
 });
-test('trait coupling penalizes sustained speed and turning', () => {
+// Quarter-power scaling (2026-11-30): with body size b a length, speed goes as
+// b^(1/4) and turn rate as b^(-3/4). It used to be b^-0.2 and b^-0.55, which
+// made a larger fish slower in absolute terms.
+test('trait coupling scales speed and turning by quarter powers of body length', () => {
   const config = createDefaultConfig();
   config.traits.enabled = true;
-  const small = config.schools[0];
-  const large = config.schools[2];
-  assert.ok(
-    effectiveMaxSpeed(config, large) <
-      effectiveMaxSpeed(config, small)
-  );
-  assert.ok(
-    effectiveTurnSpeed(config, large) <
-      effectiveTurnSpeed(config, small)
-  );
+  const small = { ...config.schools[0], size: 1 };
+  const large = { ...small, size: 2.25 };
+  const speedRatio = effectiveMaxSpeed(config, large) / effectiveMaxSpeed(config, small);
+  const turnRatio = effectiveTurnSpeed(config, large) / effectiveTurnSpeed(config, small);
+  assert.ok(Math.abs(speedRatio - 2.25 ** 0.25) < 1e-9, 'faster in absolute terms');
+  assert.ok(speedRatio < 2.25, 'but fewer body lengths per second');
+  assert.ok(Math.abs(turnRatio - 2.25 ** -0.75) < 1e-9, 'turns more slowly');
 });

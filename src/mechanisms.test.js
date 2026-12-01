@@ -41,7 +41,7 @@ test('a tank overlay is drawn in the color of the mechanism it shows', () => {
     ['turn', 'walls'],
     ['farSense', 'hunting'],
     ['nearLock', 'hunting'],
-    ['blindCone', 'vision'],
+    ['blindCone', 'cohesion'],
     ['threat', 'flee'],
     ['signal', 'emergency'],
   ]) {

@@ -15,7 +15,9 @@ import {
   createDefaultConfig,
   deepClone,
   exportConfigJson,
+  getPath,
   importConfigJson,
+  setPath,
   validateConfig,
 } from './experiment-config.js';
 import { createSimClient } from './sim-client.js';
@@ -388,6 +390,22 @@ async function bootstrap() {
     debug?.pane?.refresh();
   }
 
+  // Figures that set parameters outside the school being edited (Tier 3's
+  // hunter figure sets the hunter's radii and the global hunting weights)
+  // write by full path.
+  function setFigureParam(path, value) {
+    setPath(stage, path, value);
+    controller.applyConfig('live', path);
+    debug?.pane?.refresh();
+  }
+
+  function resetFigureParam(path) {
+    const fallback = getPath(tierConfig(runsFor(route)), path);
+    if (!Number.isFinite(fallback)) return null;
+    setFigureParam(path, fallback);
+    return fallback;
+  }
+
   function resetFigureRadius(field) {
     const index = Math.min(debug.selectedSchool, stage.schools.length - 1);
     const school = stage.schools[index];
@@ -445,6 +463,8 @@ async function bootstrap() {
       onRulesChange: syncFigureRules,
       onRadiusChange: setFigureRadius,
       onRadiusReset: resetFigureRadius,
+      onParamChange: setFigureParam,
+      onParamReset: resetFigureParam,
       getState: paperState,
       onChapter: goToTier,
       onHome: () => showRoute({ page: 'home' }, { push: true }),

@@ -11,12 +11,12 @@ export const MECHANISMS = {
   separation: {
     tier: 1,
     color: '#8a5a9c',
-    paths: ['schools.*.separationWeight', 'schools.*.separationRadius'],
+    paths: ['schools.*.separationWeight', 'schools.*.separationRadius', 'schools.*.separationFov'],
   },
   alignment: {
     tier: 1,
     color: '#5b8743',
-    paths: ['schools.*.alignmentWeight', 'schools.*.alignmentRadius'],
+    paths: ['schools.*.alignmentWeight', 'schools.*.alignmentRadius', 'schools.*.alignmentFov'],
   },
   cohesion: {
     tier: 1,
@@ -24,6 +24,7 @@ export const MECHANISMS = {
     paths: [
       'schools.*.cohesionWeight',
       'schools.*.cohesionRadius',
+      'schools.*.cohesionFov',
       'schools.*.targetNeighbors',
       'perception.radiusMode',
     ],
@@ -56,15 +57,11 @@ export const MECHANISMS = {
       'relations.targetTieTolerance',
       'schools.*.huntSenseRadius',
       'schools.*.lockRadius',
+      'schools.*.huntFov',
       'capture.*',
       'locomotion.burst*',
       'locomotion.interceptLookAhead',
     ],
-  },
-  vision: {
-    tier: 1,
-    color: '#6f6a68',
-    paths: ['perception.fovDegrees'],
   },
   // Listed before alarm and flee: signalRadius belongs to emergency
   // alignment, not to the alarm pulse.
@@ -91,6 +88,8 @@ export const MECHANISMS = {
       'relations.refractoryTime',
       'schools.*.alarmRadius',
       'schools.*.relayRadius',
+      'schools.*.panicReach',
+      'schools.*.panicFov',
       'relations.signalDecayTime',
     ],
   },

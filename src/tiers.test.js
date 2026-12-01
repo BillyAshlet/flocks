@@ -32,21 +32,19 @@ test('tier 4 introduces only the core panic knobs; the finer ones wait for tier 
   // starts at tier 1.
   const core = [
     'relations.evadeWeight',
-    'relations.refractoryTime',
-    'relations.panicRiseRate',
-    'relations.panicDecayRate',
+    // The panic wave's knobs. The pulse model's are hidden (tiers.js:
+    // PULSE_ONLY).
+    'relations.panicDirectGain',
+    'relations.panicSensingBoost',
+    'relations.panicRiseTime',
+    'relations.panicFadeTime',
+    'relations.panicSeparationBoost',
+    'relations.panicSeparationPower',
+    'relations.panicFollowWeight',
   ];
-  const fine = [
-    'relations.evadePanicBoost',
-    'relations.evadeLateralWeight',
-    'relations.signalThreshold',
-    'relations.holdTime',
-    'relations.signalDecayTime',
-    'relations.escapePredictionTime',
-    'relations.cohesionDrop',
-    'relations.panicTurnBoost',
-    'relations.panicMinTrigger',
-  ];
+  // The rest of PANIC_FINE belongs to the pulse model and is hidden
+  // everywhere (PULSE_ONLY).
+  const fine = ['relations.evadeLateralWeight', 'relations.escapePredictionTime'];
   const scope = tierPanelScope(4);
   const introduced = createParameterRegistry(tierConfig(4))
     .filter((spec) => !spec.path.startsWith('schools.') && scope.isNewGlobal(spec))
@@ -122,13 +120,11 @@ test('tiers 1 to 5 mark everything they add; tier 6 marks its core and folds the
     'ecology.desperationDebt',
     'ecology.desperationEnterRatio',
     'ecology.desperationSpeedBoost',
-    'relations.emergencyAlignment',
-    'relations.emergencyAlignmentWeight',
-    'relations.panicScatterEnter',
-    'relations.scatterLatch',
   ]);
   const scope = tierPanelScope(6);
-  assert.equal(scope.isDetailGlobal({ path: 'relations.holdTime' }), true);
+  assert.equal(scope.isDetailGlobal({ path: 'relations.evadeLateralWeight' }), true);
+  // The pulse panic model's knobs are hidden everywhere, tier 6 included.
+  assert.equal(scope.showGlobal({ path: 'relations.holdTime' }), false);
   assert.equal(scope.isNewCoreSchoolField('podCount'), false);
 });
 

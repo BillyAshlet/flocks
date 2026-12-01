@@ -38,6 +38,11 @@ function school({
     // school also changed how far it noticed a hunter. The defaults are the
     // values those multiples gave, so the split changed no behavior.
     alarmRadius: radii.cohesion,
+    // Panic wave (relations.panicModel 'wave'): a fully scared fish passes
+    // panic on out to this distance, and each hop spends distance from it, so
+    // it is also how far the whole wave can travel from a fully scared fish.
+    // Starts at the alarm radius.
+    panicReach: radii.cohesion,
     // A fresh pulse is passed on by neighbors within the relay radius; out to
     // the alarm radius it is heard but too weak to pass on. This was a
     // threshold of 0.35 on the heard pulse, which is 0.65 of the alarm radius.
@@ -58,6 +63,21 @@ function school({
     huntSenseRadius: radii.cohesion * 0.511 * 5,
     lockRadius: radii.cohesion * 0.511 * 0.75,
     signalRadius: radii.alignment * 0.8,
+    // View cones, one per mechanism, as full angles in degrees (360 = sees
+    // all around). Until 2026-12 one global perception.fovDegrees gated
+    // alignment, cohesion and the panic channel, and separation saw all round.
+    // The three rule cones follow Reynolds' OpenSteer boids (plugins/Boids.cpp
+    // gives cosine thresholds -0.707, 0.7 and -0.15): separation sees almost
+    // all round, alignment only ahead, cohesion a little more than half.
+    separationFov: 270,
+    alignmentFov: 91,
+    cohesionFov: 197,
+    // Hunting was never gated: a hunter sensed prey all round. 360 keeps that.
+    huntFov: 360,
+    // The alarm pulse and the copied-heading signal pass only to a fish that
+    // sees the sender. This took the old global value (300 here, 200 in the
+    // tiers), so panic behaves as before.
+    panicFov: 300,
     // Number of pods this school is split into (used when spawnMode is 'pods').
     // Fish see each other within a pod but not across pods; merging and
     // splitting afterwards is left to the boids rules.
@@ -168,11 +188,15 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     radiusMode: 'fixed',
     // Floor on the computed cohesion radius, in body lengths ('neighbors' only).
     minNeighborRadiusFactor: 3,
-    // The view cone gates only alignment and cohesion; separation stays
-    // omnidirectional (lateral line). As the original notes, a forward cone
-    // breaks pairwise symmetry, so heading changes have to propagate through the
-    // school instead of syncing instantly, and that is what makes it read as a school.
-    fovDegrees: 300,
+    // Topological neighborhood: the three rules read only a fish's nearest
+    // neighborLimit fish of its own school, then each rule keeps those inside
+    // its radius and view cone. 0 reads every fish in range (metric only).
+    // Added 2026-12-01: with every fish in range counted, a large school pulls
+    // like gravity and small groups merge into one; Red in tiers 3-4 was one
+    // group of 80 within 45 s. Starlings track about 7 nearest neighbors
+    // (Ballerini et al. 2008), and Reynolds' evoflock uses 7 (Boid.h), with
+    // a fish behind counted at twice its squared distance, as here.
+    neighborLimit: 7,
     // 'inverse' is the original default: close-range repulsion far stronger than linear.
     separationFalloff: 'inverse',
     // Mean spacing within a pod = this × separationRadius. 1.5 is neither crowded nor sparse.
@@ -196,8 +220,17 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     // the medium school to eat. 2.5 puts small fish back on their menu.
     KMax: 2.5,
     hysteresis: 0.1,
-    pursuitWeight: 1.05,
-    burstWeight: 2.2,
+    // Survival outweighs schooling (2026-12-01): hunting and escape weights sit
+    // several times above the boids weights (alignment 2.5 is the largest).
+    // At 1.05 / 2.2 / 1.3 they were below alignment, so a lunging hunter was
+    // held back by its schoolmates: measured over Tier 3, the other rules
+    // pushed backward (-0.30 along the heading) harder than the lunge pushed
+    // forward (+0.19), and a lunge gained about 0.03 in speed. Every rule is a
+    // clamped steering vector and the sum is capped by maxForce, so a large
+    // weight fills the budget and crowds the social rules out; it cannot blow
+    // up the way the old unclamped x10 lunge force did.
+    pursuitWeight: 5,
+    burstWeight: 10,
     // Give up on a chase when no new closest distance is reached within this many
     // seconds, and do not pick that fish again until it leaves the lock radius.
     giveUpSeconds: 2,
@@ -205,7 +238,7 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     // this fraction of the farther one count as equally near, and the one more on
     // the way wins. While chasing, a new candidate must beat this band to switch.
     targetTieTolerance: 0.1,
-    evadeWeight: 1.3,
+    evadeWeight: 6,
     // Escape force x (1 + evadePanicBoost x panic).
     evadePanicBoost: 1,
     evadeLateralWeight: 0.32,
@@ -263,11 +296,45 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     scatterLatch: true,
     panicScatterEnter: 0.75,
     panicScatterExit: 0.45,
+    // Which panic runs. 'pulse' is the model above: a latch, an alarm pulse
+    // relayed fish to fish with a refractory period, and panic scaling
+    // cohesion, turning and separation speed, plus tier 6's emergency
+    // alignment and scatter latch. 'wave' (2026-12-02, Billy's redesign) is
+    // one panic value per fish: a hunter within the threat radius sets it
+    // directly (gain, capped at 1); a neighbor it sees passes on its own
+    // panic minus distance / panicReach; it rises through a triangular filter
+    // and fades slowly. Panic then does three things only: separation weight
+    // x (1 + K p^n), following the heading of more scared neighbors, and a
+    // slightly larger threat radius. Billy chose the wave on 2026-12-02;
+    // the pulse model is kept, and its knobs hidden from the panel
+    // (tiers.js: PULSE_ONLY), until it is deleted.
+    panicModel: 'wave',
+    // Direct panic = min(1, gain x threat). At 2 a hunter within half the
+    // threat radius means full panic.
+    panicDirectGain: 2,
+    // Threat radius x (1 + boost x panic): a scared fish notices a hunter
+    // a little sooner.
+    panicSensingBoost: 0.3,
+    // Width of the triangular rise filter, seconds. Seven steps at 60 a
+    // second: 1 2 3 4 3 2 1.
+    panicRiseTime: 0.117,
+    // Panic falls no faster than exp(-t / panicFadeTime).
+    panicFadeTime: 0.75,
+    // Separation weight x (1 + K x panic^n).
+    panicSeparationBoost: 4,
+    panicSeparationPower: 2,
+    // Steering toward the heading of more scared neighbors, x the largest
+    // panic difference.
+    panicFollowWeight: 3,
   },
   locomotion: {
-    // Sprinting stiffens the body and limits turning, so fish overshoot. This is
-    // the line between moving like a fish and moving like a particle.
-    burstTurnFactor: 0.4,
+    // A locked hunter used to turn at burstTurnFactor (0.4) of its rate, from
+    // Downstream (2026-07-25), meant to make it overshoot. Its partner, a higher
+    // top speed while bursting, never took effect, so the hunter could not
+    // turn but was not fast either: a target off to the side braked it (the
+    // steering force points partly backward) and it slowed to a crawl while
+    // turning round (measured 2026-12-01: 0.09 m/s with the target behind).
+    // Removed 2026-12-01.
     // From the original: fish do not swim straight up and down like submarines.
     // Pitch beyond this angle is pushed back.
     maxPitchDegrees: 57,
@@ -278,9 +345,10 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     burstForceBudget: 1.6,
     maxForce: 5.2,
     interceptLookAhead: 1.3,
-    // Wall and obstacle avoidance, from the original boids: a ray along the
-    // heading; when it hits within avoidanceLookAhead, turn in
-    // avoidanceAngleStep increments until the way is clear.
+    // Wall and obstacle avoidance, after the steer-to-avoid idea in Reynolds'
+    // 1987 paper (look ahead, turn past the obstacle); the search itself, a
+    // ray along the heading, then turns in avoidanceAngleStep increments until
+    // a ray is clear, is this project's own.
     avoidanceWeight: 1.0,
     avoidanceLookAhead: 0.23,
     avoidanceAngleStep: 18,
@@ -292,11 +360,18 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     // A strong proximity-weighted pull would wreck the boids look.
     forageWeight: 0.9,
   },
+  // Body size (a length, relative to Gold) scales speed and turning as
+  // size^(-exponent). Since 2026-11-30 the exponents follow quarter-power
+  // scaling instead of hand tuning: mass grows as length^3 and characteristic
+  // times as mass^(1/4), so times grow as length^(3/4). Turning, a rate, then
+  // goes as length^(-3/4); speed, length over time, as length^(+1/4), hence the
+  // negative speed exponent. Before: 0.2 and 0.55, which made big fish slower.
+  // Provisional; the paper's tier 2 text cites the sources.
   traits: {
     enabled: true,
-    sizeSpeedPenaltyExponent: 0.2,
+    sizeSpeedPenaltyExponent: -0.25,
     minSustainedSpeedFactor: 0.55,
-    sizeTurnPenaltyExponent: 0.55,
+    sizeTurnPenaltyExponent: 0.75,
     minTurnFactor: 0.45,
   },
   ecology: {
@@ -727,10 +802,10 @@ const scalarEntries = [
   entry('perception.radiusMode', '感知', 'cohesion radius from', 'reset', {
     options: { 'radius as set': 'fixed', 'target neighbors': 'neighbors' },
   }),
-  entry('perception.fovDegrees', '感知', '视锥角度', 'live', {
-    min: 60,
-    max: 360,
-    step: 5,
+  entry('perception.neighborLimit', '感知', 'nearest neighbors read', 'live', {
+    min: 0,
+    max: 30,
+    step: 1,
   }),
   entry('perception.separationFalloff', '感知', '分离衰减', 'live', {
     options: { Inverse: 'inverse', Linear: 'linear', InvLog: 'invlog' },
@@ -776,7 +851,7 @@ const scalarEntries = [
   }),
   entry('relations.pursuitWeight', '关系', '捕猎凝聚 weight', 'live', {
     min: 0,
-    max: 4,
+    max: 20,
     step: 0.05,
   }),
   entry('relations.burstWeight', '关系', 'burst weight', 'live', {
@@ -786,7 +861,7 @@ const scalarEntries = [
   }),
   entry('relations.evadeWeight', '关系', 'evade weight', 'live', {
     min: 0,
-    max: 4,
+    max: 20,
     step: 0.05,
   }),
   entry('relations.evadePanicBoost', '关系', 'evade × panic boost', 'live', {
@@ -801,6 +876,44 @@ const scalarEntries = [
     'live',
     { min: 0, max: 2, step: 0.02 }
   ),
+  entry('relations.panicModel', '关系', 'panic model', 'live', {
+    options: { 'pulse (current)': 'pulse', 'wave (new)': 'wave' },
+  }),
+  entry('relations.panicDirectGain', '关系', 'wave · direct gain', 'live', {
+    min: 0,
+    max: 10,
+    step: 0.1,
+  }),
+  entry('relations.panicSensingBoost', '关系', 'wave · sensing boost', 'live', {
+    min: 0,
+    max: 2,
+    step: 0.05,
+  }),
+  entry('relations.panicRiseTime', '关系', 'wave · rise time (s)', 'live', {
+    min: 0,
+    max: 1,
+    step: 0.017,
+  }),
+  entry('relations.panicFadeTime', '关系', 'wave · fade time (s)', 'live', {
+    min: 0.05,
+    max: 5,
+    step: 0.05,
+  }),
+  entry('relations.panicSeparationBoost', '关系', 'wave · separation K', 'live', {
+    min: 0,
+    max: 20,
+    step: 0.1,
+  }),
+  entry('relations.panicSeparationPower', '关系', 'wave · separation n', 'live', {
+    min: 1,
+    max: 4,
+    step: 0.1,
+  }),
+  entry('relations.panicFollowWeight', '关系', 'wave · follow weight', 'live', {
+    min: 0,
+    max: 20,
+    step: 0.1,
+  }),
   entry('relations.panicRiseRate', '关系', 'panic rise /s', 'live', {
     min: 0.1,
     max: 20,
@@ -893,11 +1006,6 @@ const scalarEntries = [
     max: 1,
     step: 0.01,
   }),
-  entry('locomotion.burstTurnFactor', '运动', '冲刺转向 ×', 'live', {
-    min: 0.05,
-    max: 1,
-    step: 0.01,
-  }),
   entry('locomotion.maxPitchDegrees', '运动', '最大俯仰角', 'live', {
     min: 5,
     max: 90,
@@ -965,7 +1073,8 @@ const scalarEntries = [
     'Trait Coupling',
     'size → speed exponent',
     'live',
-    { min: 0, max: 2, step: 0.01 }
+    // Negative means a longer fish is faster; quarter-power scaling gives -0.25.
+    { min: -1, max: 2, step: 0.01 }
   ),
   entry(
     'traits.minSustainedSpeedFactor',
@@ -1481,10 +1590,24 @@ function schoolEntries(config) {
         max: 2,
         step: 0.005,
       }),
+      ...[
+        ['separationFov', 'separation FOV'],
+        ['alignmentFov', 'alignment FOV'],
+        ['cohesionFov', 'cohesion FOV'],
+        ['huntFov', 'hunting FOV'],
+        ['panicFov', 'panic FOV'],
+      ].map(([field, label]) =>
+        entry(`${p}.${field}`, group, label, 'live', { min: 30, max: 360, step: 1 })
+      ),
       entry(`${p}.alarmRadius`, group, 'alarm radius', 'live', {
         min: 0.01,
         max: 2,
         step: 0.005,
+      }),
+      entry(`${p}.panicReach`, group, 'panic reach (wave)', 'live', {
+        min: 0.01,
+        max: 3,
+        step: 0.01,
       }),
       entry(`${p}.relayRadius`, group, 'relay radius', 'live', {
         min: 0,

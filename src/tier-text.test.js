@@ -6,7 +6,7 @@ import { TIERS, tierConfig, tierPanelScope } from './tiers.js';
 
 function texOf(model, config) {
   const pieces = [];
-  for (const section of model.sections) {
+  for (const section of model.sections.filter((s) => !s.hidden)) {
     for (const source of section.formulas ?? []) {
       pieces.push(typeof source === 'function' ? source(config) : source);
     }
@@ -64,7 +64,7 @@ test('live values read from a tier config without throwing', async () => {
       school: config.schools[0],
       derived: deriveExperiment(config).schools[0],
     };
-    for (const section of model.sections) {
+    for (const section of model.sections.filter((s) => !s.hidden)) {
       for (const item of [...(section.live ?? []), ...(section.where ?? [])]) {
         if (!item.value) continue;
         assert.ok(Number.isFinite(Number(item.value(state))), `tier ${number}: ${item.tex}`);

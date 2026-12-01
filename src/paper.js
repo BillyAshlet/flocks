@@ -16,6 +16,13 @@ import 'katex/dist/katex.min.css';
 import { CHAPTERS } from './chapters.js';
 import { MECHANISMS, mechanismFor } from './mechanisms.js';
 import { createNeighborFigure } from './neighbor-figure.js';
+import { createScaleFigure } from './scale-figure.js';
+import { createHuntFigure } from './hunt-figure.js';
+import { createPanicWaveFigure } from './panic-wave-figure.js';
+import { createRiseFilterFigure } from './rise-filter-figure.js';
+import { createPanicForcesFigure } from './panic-forces-figure.js';
+import { createSizeRatioFigure } from './size-ratio-figure.js';
+import { createWallFigure } from './wall-figure.js';
 import { TIER_TEXT } from './tier-text.js';
 
 const TRUST_SLIDER_LINKS = ({ command }) => command === '\\htmlData';
@@ -100,7 +107,17 @@ export function renderPaper(
   container,
   tier,
   tierCount,
-  { onParameter, onRulesChange, onRadiusChange, onRadiusReset, getState, onChapter, onHome } = {}
+  {
+    onParameter,
+    onRulesChange,
+    onRadiusChange,
+    onRadiusReset,
+    onParamChange,
+    onParamReset,
+    getState,
+    onChapter,
+    onHome,
+  } = {}
 ) {
   const text = TIER_TEXT[tier.number] ?? {};
   // Everything that depends on the running config, re-checked by update().
@@ -111,7 +128,10 @@ export function renderPaper(
   const liveValues = [];
   // Figures a section asks for by name, fed the running state by update().
   const figures = [];
-  const FIGURES = { neighbors: createNeighborFigure };
+  const FIGURES = { neighbors: createNeighborFigure, scale: createScaleFigure, hunt: createHuntFigure, wave: createPanicWaveFigure, riseFilter: createRiseFilterFigure, panicForces: createPanicForcesFigure,
+    sizeRatio: createSizeRatioFigure,
+    walls: createWallFigure,
+  };
 
   let activeParam = null;
   function colorSymbols(node) {
@@ -210,15 +230,24 @@ export function renderPaper(
     fragment.append(element('h2', '', 'The model'));
     if (model.draft) fragment.append(element('p', 'draft-note', model.draft));
     for (const section of model.sections) {
+      if (section.hidden) continue;
       fragment.append(element('h3', '', section.title));
       for (const source of section.text ?? []) fragment.append(paragraph(source));
-      for (const source of section.formulas ?? []) fragment.append(formula(source));
+      if (!model.hideFormulas) {
+        for (const source of section.formulas ?? []) fragment.append(formula(source));
+      }
       if (FIGURES[section.figure]) {
-        const figure = FIGURES[section.figure]({ onRulesChange, onRadiusChange, onRadiusReset });
+        const figure = FIGURES[section.figure]({
+          onRulesChange,
+          onRadiusChange,
+          onRadiusReset,
+          onParamChange,
+          onParamReset,
+        });
         figures.push(figure);
         fragment.append(figure.element);
       }
-      if (section.where) fragment.append(whereTable(section.where));
+      if (section.where && !model.hideFormulas) fragment.append(whereTable(section.where));
       if (section.live) fragment.append(liveLine(section.live));
       if (section.note) fragment.append(paragraph(section.note, 'note'));
       if (section.list) {
