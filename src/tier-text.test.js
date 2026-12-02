@@ -29,6 +29,10 @@ test('every formula symbol names a parameter shown at its tier', () => {
     const paths = [...texOf(model, config).matchAll(/\\htmlData\{param=([^}]+)\}/g)].map(
       (match) => match[1]
     );
+    // A tier whose formula sections are all hidden (tier 6 while energy is
+    // off) has nothing to link.
+    const showsFormulas = model.sections.some((section) => !section.hidden && section.formulas?.length);
+    if (!showsFormulas) continue;
     assert.ok(paths.length > 0, `tier ${number} has linked symbols`);
     for (const path of new Set(paths)) {
       assert.ok(registry.has(path), `tier ${number}: ${path} is not a parameter`);

@@ -326,6 +326,9 @@ export const DEFAULT_EXPERIMENT_CONFIG = Object.freeze({
     // Steering toward the heading of more scared neighbors, x the largest
     // panic difference.
     panicFollowWeight: 3,
+    // Top speed x (1 + boost x panic): a scared fish runs faster, and steers
+    // for that speed. 0 = no change.
+    panicSpeedBoost: 0,
   },
   locomotion: {
     // A locked hunter used to turn at burstTurnFactor (0.4) of its rate, from
@@ -908,6 +911,11 @@ const scalarEntries = [
     min: 1,
     max: 4,
     step: 0.1,
+  }),
+  entry('relations.panicSpeedBoost', '关系', 'wave · speed boost', 'live', {
+    min: 0,
+    max: 2,
+    step: 0.05,
   }),
   entry('relations.panicFollowWeight', '关系', 'wave · follow weight', 'live', {
     min: 0,
@@ -1601,7 +1609,7 @@ function schoolEntries(config) {
       ),
       entry(`${p}.alarmRadius`, group, 'alarm radius', 'live', {
         min: 0.01,
-        max: 2,
+        max: 3,
         step: 0.005,
       }),
       entry(`${p}.panicReach`, group, 'panic reach (wave)', 'live', {
@@ -1629,9 +1637,11 @@ function schoolEntries(config) {
         max: 2,
         step: 0.005,
       }),
+      // Up to 8: a species 4 times Gold's length (tier 5) senses 6.4. It is
+      // left out of the neighbor grid, so a wide one costs nothing.
       entry(`${p}.huntSenseRadius`, group, 'prey sensing radius', 'live', {
         min: 0.01,
-        max: 4,
+        max: 8,
         step: 0.01,
       }),
       entry(`${p}.lockRadius`, group, 'lock radius', 'live', {
@@ -1719,7 +1729,7 @@ function obstacleEntries(config) {
       if (field === 'type') {
         result.push(
           entry(path, group, 'type', 'rebuildField', {
-            options: { Ring: 'ring', Box: 'box' },
+            options: { Ring: 'ring', Box: 'box', Pillar: 'pillar' },
           })
         );
       } else if (typeof value === 'boolean') {
@@ -1733,6 +1743,7 @@ function obstacleEntries(config) {
           'thickness',
           'holeDiameter',
           'frameDepth',
+          'radius',
         ].includes(field);
         result.push(
           entry(path, group, field, 'rebuildField', {

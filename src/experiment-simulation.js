@@ -15,7 +15,7 @@ import {
   sustainedSpeedScale,
   tankVolume,
 } from './experiment-model.js';
-import { castRay, sceneClearance } from './distance-field.js';
+import { castRay, corridorClear, prepareSightObstacles, sceneClearance, sightBlocked } from './distance-field.js';
 import {
   LOCOMOTION_LABEL,
   fishOf,
@@ -203,6 +203,8 @@ export class ExperimentSimulation {
     this.avoidanceDirections = new Float32Array(this.count * 3);
     this.avoidanceHits = new Float32Array(this.count).fill(Infinity);
     this.schoolIds = new Uint16Array(this.count);
+    // How far each fish's pair tests reach: its school's reach (deriveExperiment).
+    this.fishReach = new Float32Array(this.count);
     this.alive = new Uint8Array(this.count);
     this.panic = new Float32Array(this.count);
     // Panic propagation: direct threat level, neighbor panic, neighbor escape direction.
@@ -538,6 +540,7 @@ export class ExperimentSimulation {
       }
     }
     this.hash.cellSize = Math.max(EPSILON, this.derived.cellSize);
+    this._refreshReach();
     return this;
   }
 
@@ -545,6 +548,7 @@ export class ExperimentSimulation {
     this.config = config;
     this.derived = deriveExperiment(config);
     this.hash.cellSize = Math.max(EPSILON, this.derived.cellSize);
+    this._refreshReach();
     this.relationMatrix = this.relations.update(
       config.schools,
       config.relations
@@ -1043,20 +1047,8 @@ export class ExperimentSimulation {
       const facing = (dx * h[0] + dy * h[1] + dz * h[2]) / Math.max(distance, EPSILON);
       hunterSees = facing >= actorRadii.huntCos;
     }
-    // Long range: cruise toward the prey school's centroid. The sense radius
-    // is several times the lock radius, so predators close in smoothly from
-    // afar instead of darting only once they are near.
-    const senseRadius = actorRadii.huntSenseRadius;
-    if (hunterSees && distance2 <= senseRadius * senseRadius) {
-      add3(
-        this.predationSums,
-        actor,
-        this.positions[target * 3],
-        this.positions[target * 3 + 1],
-        this.positions[target * 3 + 2]
-      );
-      this.predationCounts[actor] += 1;
-    }
+    // Long-range sensing (the prey centroid) is its own pass, _sensePrey:
+    // the sense radius is too wide for the pair walk.
 
     const lockRadius = actorRadii.lockRadius;
     if (hunterSees && distance2 <= lockRadius * lockRadius) {
@@ -1162,7 +1154,7 @@ export class ExperimentSimulation {
         dx * this.velocities[o] + dy * this.velocities[o + 1] + dz * this.velocities[o + 2];
       return ahead > 0 ? distance2 : distance2 * BEHIND_PENALTY;
     };
-    this.hash.forEachPair((i, j) => {
+    this.hash.forEachPairWithin(this.fishReach, (i, j) => {
       if (this.schoolIds[i] !== this.schoolIds[j]) return;
       const io = i * 3;
       const jo = j * 3;
@@ -1171,6 +1163,8 @@ export class ExperimentSimulation {
       const dz = this.positions[jo + 2] - this.positions[io + 2];
       const distance2 = dx * dx + dy * dy + dz * dz;
       if (distance2 > reach2[this.schoolIds[i]]) return;
+      // Sight last: it is the dearest test, and most pairs are gone by now.
+      if (this._blocked(i, j)) return;
       this._offerNearest(i, j, score(i, dx, dy, dz, distance2), limit);
       this._offerNearest(j, i, score(j, -dx, -dy, -dz, distance2), limit);
     });
@@ -1206,9 +1200,120 @@ export class ExperimentSimulation {
     return false;
   }
 
+  /**
+   * Long range: each hunter steers toward the centroid of the prey it senses,
+   * within its huntSenseRadius and hunting view cone. The sense radius is
+   * several times the lock radius, so predators close in smoothly from afar
+   * instead of darting only once they are near. Uses the hash's per-cell
+   * sums, so a wide radius costs little (SpatialHash3D.sumWithin).
+   */
+  _sensePrey() {
+    const schools = this.derived.schools;
+    const schoolCount = schools.length;
+    if (!schools.some((school) => school.hunts)) return;
+    this.hash.buildSchoolSums(this.schoolIds, schoolCount);
+    const out = this._senseOut ?? (this._senseOut = new Float64Array(4));
+    const wanted = new Uint8Array(schoolCount);
+    for (let actor = 0; actor < this.count; actor += 1) {
+      if (!this.alive[actor]) continue;
+      const actorSchool = this.schoolIds[actor];
+      const radii = schools[actorSchool];
+      if (!radii.hunts) continue;
+      let any = false;
+      for (let school = 0; school < schoolCount; school += 1) {
+        wanted[school] = this.relationMatrix[actorSchool][school] === 'pursuit' ? 1 : 0;
+        if (wanted[school]) any = true;
+      }
+      if (!any) continue;
+      const ao = actor * 3;
+      const x = this.positions[ao];
+      const y = this.positions[ao + 1];
+      const z = this.positions[ao + 2];
+      // The hunter's view cone gates sensing, as it gates lock-on, and so
+      // do obstacles. Only obstacles within the sense radius can hide prey
+      // from this hunter.
+      let accept = null;
+      const cone = radii.huntCos > -Infinity;
+      const near = this._obstaclesNear(x, y, z, radii.huntSenseRadius);
+      const walls = near.length > 0;
+      if (cone || walls) {
+        const h = cone
+          ? normalize3(this.velocities[ao], this.velocities[ao + 1], this.velocities[ao + 2])
+          : null;
+        accept = (other) => {
+          if (cone) {
+            const o = other * 3;
+            const dx = this.positions[o] - x;
+            const dy = this.positions[o + 1] - y;
+            const dz = this.positions[o + 2] - z;
+            const d = Math.max(Math.hypot(dx, dy, dz), EPSILON);
+            if ((dx * h[0] + dy * h[1] + dz * h[2]) / d < radii.huntCos) return false;
+          }
+          if (!walls) return true;
+          const o = other * 3;
+          return !sightBlocked(x, y, z, this.positions[o], this.positions[o + 1], this.positions[o + 2], near);
+        };
+      }
+      // Without a cone, a cell that nothing can hide from the hunter counts
+      // whole; only cells partly behind an obstacle go fish by fish.
+      const wholeCell =
+        !cone && walls
+          ? (cx, cy, cz, half) => corridorClear(x, y, z, cx, cy, cz, half, near)
+          : null;
+      this.hash.sumWithin(x, y, z, radii.huntSenseRadius, wanted, accept, out, wholeCell);
+      if (out[0] === 0) continue;
+      add3(this.predationSums, actor, out[1], out[2], out[3]);
+      this.predationCounts[actor] += out[0];
+    }
+  }
+
+  // Each fish's reach, from its school's (deriveExperiment). Read by the
+  // pair loops and set whenever the derived values are.
+  _refreshReach() {
+    if (!this.fishReach || this.fishReach.length !== this.count) {
+      this.fishReach = new Float32Array(this.count);
+    }
+    const schools = this.derived?.schools ?? [];
+    for (let index = 0; index < this.count; index += 1) {
+      this.fishReach[index] = schools[this.schoolIds[index]]?.reach ?? 0;
+    }
+    // The obstacles that block sight, ready for _blocked.
+    this.sightObstacles = prepareSightObstacles(this.config);
+  }
+
+  // The prepared obstacles whose bounds come within `radius` of a point.
+  _obstaclesNear(x, y, z, radius) {
+    const list = this._nearObstacles ?? (this._nearObstacles = []);
+    list.length = 0;
+    for (const o of this.sightObstacles) {
+      const dx = o.x - x;
+      const dz = o.z - z;
+      const dy = o.kind === 'pillar' ? 0 : o.y - y;
+      const reach = radius + (o.kind === 'pillar' ? o.r : o.bound);
+      if (dx * dx + dy * dy + dz * dz <= reach * reach) list.push(o);
+    }
+    return list;
+  }
+
+  /**
+   * Whether an obstacle stands between fish i and j. Obstacles block sight
+   * (2026-12-02): such a pair does not interact at all, neither the three
+   * rules, nor hunting, sensing, panic or capture.
+   */
+  _blocked(i, j) {
+    if (this.sightObstacles.length === 0) return false;
+    const io = i * 3;
+    const jo = j * 3;
+    const p = this.positions;
+    return sightBlocked(p[io], p[io + 1], p[io + 2], p[jo], p[jo + 1], p[jo + 2], this.sightObstacles);
+  }
+
   _pairPasses(interactionsEnabled = true) {
     this._rankNearest();
-    this.hash.forEachPair((i, j) => {
+    // One walk over the pairs for both kinds. Same-school and cross-school
+    // pairs used to be two walks of the whole grid; neither reads what the
+    // other writes this step.
+    this.hash.forEachPairWithin(this.fishReach, (i, j) => {
       this.metricsState.pairCount += 1;
       const io = i * 3;
       const jo = j * 3;
@@ -1216,6 +1321,12 @@ export class ExperimentSimulation {
       const dy = this.positions[jo + 1] - this.positions[io + 1];
       const dz = this.positions[jo + 2] - this.positions[io + 2];
       const distance2 = dx * dx + dy * dy + dz * dz;
+      // Beyond both reaches nothing between the two does anything (the cells
+      // are cubes, so such pairs are handed over too); and sight, the dearest
+      // test, comes after that.
+      const reach = Math.max(this.fishReach[i], this.fishReach[j]);
+      if (distance2 > reach * reach) return;
+      if (this._blocked(i, j)) return;
       if (this.schoolIds[i] === this.schoolIds[j]) {
         this._sameSchoolPair(
           i,
@@ -1226,16 +1337,8 @@ export class ExperimentSimulation {
           distance2,
           interactionsEnabled
         );
+        return;
       }
-    });
-    this.hash.forEachPair((i, j) => {
-      if (this.schoolIds[i] === this.schoolIds[j]) return;
-      const io = i * 3;
-      const jo = j * 3;
-      const dx = this.positions[jo] - this.positions[io];
-      const dy = this.positions[jo + 1] - this.positions[io + 1];
-      const dz = this.positions[jo + 2] - this.positions[io + 2];
-      const distance2 = dx * dx + dy * dy + dz * dz;
       this._crossSchoolPair(
         i,
         j,
@@ -1246,6 +1349,7 @@ export class ExperimentSimulation {
         interactionsEnabled
       );
     });
+    if (interactionsEnabled) this._sensePrey();
   }
 
   /**
@@ -1540,6 +1644,17 @@ export class ExperimentSimulation {
     return this._panicWeightsCache;
   }
 
+  /**
+   * Panic wave: a scared fish's top speed, as a factor, 1 + boost x panic.
+   * Small fish are many and a hunter's lunge is short, so prey that run
+   * faster when scared make hunting cost the hunter more tries.
+   */
+  _panicSpeedScale(index) {
+    const relations = this.config.relations;
+    if (relations.panicModel !== 'wave') return 1;
+    return 1 + Math.max(0, relations.panicSpeedBoost ?? 0) * this.panic[index];
+  }
+
   _steerFish(index, dt, interactionsEnabled = true) {
     if (this._isFrozen(index)) return;
     if (!this.alive[index]) return;
@@ -1679,7 +1794,11 @@ export class ExperimentSimulation {
     // The size-scaled top speed, the same one that caps actual speed. Earlier
     // steering aimed at the base maxSpeed while speed was capped lower, so a
     // large fish steered as if it could go faster than it can.
-    const ruleMaxSpeed = effectiveMaxSpeed(this.config, school);
+    // In the panic wave a scared fish is also faster (_panicSpeedScale), and
+    // the steering aims at that raised speed too. The earlier prey speed
+    // boost (panicSpeedFactor, removed 2026-11-07) raised only the cap while
+    // steering still aimed at the normal top speed, so it never took effect.
+    const ruleMaxSpeed = effectiveMaxSpeed(this.config, school) * this._panicSpeedScale(index);
     const ruleMaxForce = this.config.locomotion.maxForce;
     let fx = 0;
     let fy = 0;
@@ -2024,7 +2143,7 @@ export class ExperimentSimulation {
       desiredSpeed = approach(desiredSpeed, cruiseSpeed, 3, dt);
     }
     const state = this._movementState(index, target, threatened);
-    const maxSpeed = effectiveMaxSpeed(this.config, school);
+    const maxSpeed = effectiveMaxSpeed(this.config, school) * this._panicSpeedScale(index);
     desiredSpeed = Math.min(maxSpeed, desiredSpeed);
     const hungerSpeed = hungerResponse(this._energyRatio(index));
     if (hungerSpeed) desiredSpeed *= hungerSpeed.speed;
@@ -2512,6 +2631,7 @@ export class ExperimentSimulation {
     const po = predator * 3;
     let best = -1;
     let bestDistance2 = Infinity;
+    const mouthReach = this.derived.schools[this.schoolIds[predator]]?.reach ?? 0;
     this.hash.forEachCandidate(predator, (other) => {
       if (other === predator || !this.alive[other]) return;
       const otherSchool = this.schoolIds[other];
@@ -2533,9 +2653,11 @@ export class ExperimentSimulation {
       const dz = this.positions[oo + 2] - this.positions[po + 2];
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > radius * radius || d2 >= bestDistance2) return;
+      // Sight after distance: few candidates get this far.
+      if (this._blocked(predator, other)) return;
       bestDistance2 = d2;
       best = other;
-    });
+    }, mouthReach);
     return best;
   }
 
@@ -2568,7 +2690,7 @@ export class ExperimentSimulation {
         const dy = this.positions[oo + 1] - this.positions[offset + 1];
         const dz = this.positions[oo + 2] - this.positions[offset + 2];
         if (dx * dx + dy * dy + dz * dz <= radius2) neighbours.push(other);
-      });
+      }, radius);
     }
     if (neighbours.length === 0) {
       this.energy[index] = Math.min(capacity, this.energy[index] + gain * localShare);
@@ -2663,6 +2785,7 @@ export class ExperimentSimulation {
     this.elapsed += dt;
     this.derived = deriveExperiment(this.config);
     this.hash.cellSize = Math.max(EPSILON, this.derived.cellSize);
+    this._refreshReach();
     this._refreshSchoolBounds();
     this.relationMatrix = this.relations.update(
       this.config.schools,
@@ -2688,6 +2811,7 @@ export class ExperimentSimulation {
   _advanceLocomotionPreview(dt) {
     this.derived = deriveExperiment(this.config);
     this.hash.cellSize = Math.max(EPSILON, this.derived.cellSize);
+    this._refreshReach();
     this._refreshSchoolBounds();
     this.relationMatrix = this.relations.update(
       this.config.schools,
@@ -2783,7 +2907,8 @@ export class ExperimentSimulation {
           actorSchool,
           targetSchool
         );
-        // Both at their top speed, which sprinting and panic do not raise.
+        // Both at their normal top speed. Sprinting does not raise it; in the
+        // panic wave a scared prey is faster still (panicSpeedBoost).
         const pursuitSpeed = effectiveMaxSpeed(this.config, actorSchool);
         const evadeSpeed = effectiveMaxSpeed(this.config, targetSchool);
         const closingSpeed = pursuitSpeed - evadeSpeed;

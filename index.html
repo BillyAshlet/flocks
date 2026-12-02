@@ -628,6 +628,91 @@
       #paper .wave-figure .wave-hunter {
         transition: opacity 0.3s;
       }
+      /* Tier 5's species figure: one card per species. */
+      #paper :is(.species-figure, .terrain-figure) .species-list {
+        display: grid;
+        gap: 8px;
+        margin: 10px 0 8px;
+      }
+      #paper :is(.species-figure, .terrain-figure) .species-row {
+        border: 1px solid color-mix(in srgb, var(--mech-color) 35%, transparent);
+        border-left: 4px solid var(--mech-color);
+        border-radius: 10px;
+        padding: 6px 8px;
+      }
+      #paper :is(.species-figure, .terrain-figure) .species-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font: 600 12px/1.3 var(--sans);
+      }
+      #paper .species-figure .species-swatch {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--mech-color);
+        flex-shrink: 0;
+      }
+      #paper :is(.species-figure, .terrain-figure) .species-derived {
+        flex: 1;
+        color: var(--muted);
+        font: 400 10.5px/1.3 var(--mono);
+        text-align: right;
+      }
+      #paper .species-figure .species-count-wrap {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+      }
+      #paper .species-figure .species-count-wrap input {
+        width: 100%;
+      }
+      #paper .species-figure .species-tick {
+        position: absolute;
+        top: -3px;
+        bottom: -3px;
+        width: 0;
+        border-left: 1.5px dashed var(--mech-color);
+        pointer-events: none;
+      }
+      #paper .species-figure .species-tick::after {
+        content: attr(data-label);
+        position: absolute;
+        top: -11px;
+        left: 3px;
+        font: 600 9px var(--mono);
+        color: var(--mech-color);
+        white-space: nowrap;
+      }
+      #paper .species-figure .species-count {
+        margin-top: 6px;
+      }
+      #paper .terrain-figure .terrain-shape {
+        cursor: grab;
+      }
+      #paper .terrain-figure .terrain-name {
+        font: 600 8px var(--mono);
+        fill: var(--muted);
+      }
+      #paper .terrain-figure .terrain-add {
+        margin: 8px 0;
+      }
+      #paper .terrain-figure .radius-tag {
+        min-width: 44px;
+      }
+      #paper .species-figure .species-label {
+        font: 700 9px var(--sans);
+      }
+      #paper .species-figure .species-dot {
+        cursor: ew-resize;
+      }
+      #paper .species-figure .species-add {
+        margin: 0 0 10px;
+      }
+      #paper .species-figure .radius-tag {
+        min-width: 36px;
+      }
       #paper .forces-figure .radius-tag {
         min-width: 28px;
       }

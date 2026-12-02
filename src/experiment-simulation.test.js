@@ -3,7 +3,7 @@ import { sceneClearance } from './distance-field.js';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createDefaultConfig } from './experiment-config.js';
-import { deriveExperiment, energyCapacityFor, relationForRatio } from './experiment-model.js';
+import { deriveExperiment, effectiveMaxSpeed, energyCapacityFor, relationForRatio } from './experiment-model.js';
 import { ExperimentSimulation, panicRiseWeights } from './experiment-simulation.js';
 
 function smallSimulation(mode = 'steady', seed = 1001, withScene = false) {
@@ -31,6 +31,16 @@ function smallSimulation(mode = 'steady', seed = 1001, withScene = false) {
 
 function burstRadiusOf(simulation, index) {
   return simulation.derived.schools[simulation.schoolIds[index]].lockRadius;
+}
+
+// Long-range sensing is its own pass (_sensePrey), over the hash. Only the
+// fish listed stay alive, so nobody else is sensed.
+function senseOnly(simulation, living) {
+  for (let i = 0; i < simulation.count; i += 1) simulation.alive[i] = living.includes(i) ? 1 : 0;
+  simulation._clearAccumulators();
+  simulation.hash.cellSize = simulation.derived.cellSize;
+  simulation.hash.build(simulation.positions, simulation.alive, simulation.count);
+  simulation._sensePrey();
 }
 
 function place(simulation, index, x, y = 0, z = 0) {
@@ -185,6 +195,7 @@ test('predation uses broad prey cohesion before the smaller burst layer', () => 
   simulation.positions.fill(0);
   simulation.positions[prey * 3] = distance;
   simulation.velocities[predator * 3] = 1;
+  senseOnly(simulation, [predator, prey]);
   simulation._directedRelation(
     predator,
     prey,
@@ -866,8 +877,8 @@ test('a hunter does not sense prey outside its hunting cone', () => {
     hunterSchool.huntFov = fov;
     simulation.derived = deriveExperiment(simulation.config);
     simulation.relationMatrix[2][0] = 'pursuit';
-    simulation._clearAccumulators();
-    simulation._directedRelation(hunter, prey, -0.2, 0, 0, 0.2, 0.04);
+    simulation.derived.schools[2].hunts = true;
+    senseOnly(simulation, [hunter, prey]);
     return simulation.predationCounts[hunter];
   };
   assert.equal(sense(360), 1);
@@ -970,4 +981,57 @@ test('panic wave rises through the filter in its window and falls no faster than
 
 test('the panic wave is the default panic model', () => {
   assert.equal(createDefaultConfig().relations.panicModel, 'wave');
+});
+
+test('in the panic wave a scared fish runs past its normal top speed', () => {
+  const run = (boost) => {
+    const simulation = smallSimulation('steady', 20261203);
+    Object.assign(simulation.config.relations, { panicModel: 'wave', panicSpeedBoost: boost });
+    const fish = 0;
+    const school = simulation.config.schools[simulation.schoolIds[fish]];
+    let top = 0;
+    // A hunter kept just behind the fish, so it flees; the rest stay far off.
+    const hunter = simulation.schoolRanges[1].start;
+    for (let i = 0; i < simulation.count; i += 1) {
+      if (i !== fish && i !== hunter) simulation.alive[i] = 0;
+    }
+    for (let step = 0; step < 240; step += 1) {
+      const [x, y, z] = simulation.positions.slice(fish * 3, fish * 3 + 3);
+      simulation.positions.set([x - 0.12, y, z], hunter * 3);
+      simulation.velocities.set([0, 0, 0], hunter * 3);
+      simulation._advance(1 / 60);
+      const speed = Math.hypot(...simulation.velocities.slice(fish * 3, fish * 3 + 3));
+      top = Math.max(top, speed);
+    }
+    return { top, max: effectiveMaxSpeed(simulation.config, school) };
+  };
+  const calm = run(0);
+  const boosted = run(0.5);
+  assert.ok(calm.top <= calm.max + 1e-6, `${calm.top} within ${calm.max}`);
+  assert.ok(boosted.top > calm.max * 1.05, `${boosted.top} above ${calm.max}`);
+  assert.ok(boosted.top <= calm.max * 1.5 + 1e-6);
+});
+
+test('fish with an obstacle between them do not interact', () => {
+  const run = (withPillar) => {
+    const simulation = smallSimulation('steady', 20261204);
+    simulation.config.obstacles = withPillar
+      ? { enabled: true, pillar: { enabled: true, type: 'pillar', x: 0, z: 0, radius: 0.03 } }
+      : { enabled: false };
+    simulation.derived = deriveExperiment(simulation.config);
+    const [a, b] = [0, 1];
+    for (let i = 0; i < simulation.count; i += 1) simulation.alive[i] = i === a || i === b ? 1 : 0;
+    place(simulation, a, -0.05, 0, 0);
+    place(simulation, b, 0.05, 0, 0);
+    simulation.velocities.set([0.2, 0, 0], a * 3);
+    simulation.velocities.set([0.2, 0, 0], b * 3);
+    simulation._refreshReach();
+    simulation._clearAccumulators();
+    simulation.hash.cellSize = simulation.derived.cellSize;
+    simulation.hash.build(simulation.positions, simulation.alive, simulation.count);
+    simulation._pairPasses(false);
+    return simulation.cohesionCounts[a] + simulation.alignmentCounts[a] + simulation.sameNeighbors[a];
+  };
+  assert.ok(run(false) > 0, 'they see each other in open water');
+  assert.equal(run(true), 0, 'a pillar between them hides each from the other');
 });

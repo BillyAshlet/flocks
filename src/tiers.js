@@ -10,6 +10,7 @@
  * tier 6, where each has its own switch.
  */
 import { createDefaultConfig } from './experiment-config.js';
+import { speciesFromSize, suggestedCount } from './species.js';
 
 export const TIER_COUNT = 6;
 
@@ -146,6 +147,89 @@ function withSchoolsScaledFromGold(config) {
       turnSpeed: gold.turnSpeed,
     });
   }
+}
+
+// Tiers 5 and 6: every species is Gold at its own body length, all radii
+// included, and its head count follows Damuth's law in this tank (see
+// species.js). Each keeps its id, name, color and where it spawns.
+function withSpeciesFromSize(config) {
+  const gold = config.schools.find((school) => school.id === 'gold');
+  gold.count = suggestedCount(gold.size, config.tank);
+  config.schools = config.schools.map((school) =>
+    school === gold
+      ? gold
+      : speciesFromSize(gold, school.size, {
+          id: school.id,
+          name: school.name,
+          color: school.color,
+          count: suggestedCount(school.size, config.tank),
+          spawnRegion: school.spawnRegion,
+        })
+  );
+}
+
+// Tier 6: a few simple solids in tier 5's 6 x 3.6 x 2.4 m tank. Two pillars
+// from floor to ceiling, a stone on the floor and a ring to swim through. They block sight as well as
+// swimming (distance-field.js: sightBlocked). The obstacles in the default
+// config were laid out for the old 2 x 1.2 x 0.8 m tank.
+function withObstacles(config) {
+  const floor = -config.tank.height / 2;
+  config.obstacles = {
+    enabled: true,
+    pillarA: { enabled: true, type: 'pillar', x: -1.35, z: -0.35, radius: 0.22 },
+    pillarB: { enabled: true, type: 'pillar', x: 1.55, z: 0.45, radius: 0.18 },
+    stone: {
+      enabled: true,
+      type: 'box',
+      x: 0.25,
+      y: floor + 0.3,
+      z: 0.45,
+      rotationX: 0,
+      rotationY: 0.35,
+      rotationZ: 0,
+      width: 1.1,
+      height: 0.6,
+      depth: 0.7,
+    },
+    ring: {
+      enabled: true,
+      type: 'ring',
+      x: -0.15,
+      y: 0.45,
+      z: -0.3,
+      rotationX: 0,
+      // Turned 0.9 rad from facing the camera, so it reads as a ring from
+      // the front view and its hole still faces partly along the tank.
+      rotationY: 0.9,
+      rotationZ: 0,
+      width: 1.3,
+      height: 1.2,
+      thickness: 0.1,
+      holeDiameter: 0.8,
+      frameDepth: 0.12,
+    },
+  };
+}
+
+/**
+ * Moves obstacles laid out for tank `from` into `config.tank`: positions
+ * scale with the tank, sizes stay, and a stone stays on the floor. Used when
+ * tier 6 takes over a tank size changed in tier 5.
+ */
+export function fitObstaclesToTank(config, from) {
+  const to = config.tank;
+  const sx = to.width / from.width;
+  const sy = to.height / from.height;
+  const sz = to.depth / from.depth;
+  if (sx === 1 && sy === 1 && sz === 1) return config;
+  for (const [key, obstacle] of Object.entries(config.obstacles ?? {})) {
+    if (key === 'enabled' || !obstacle || typeof obstacle !== 'object') continue;
+    obstacle.x = Number((obstacle.x * sx).toFixed(3));
+    obstacle.z = Number((obstacle.z * sz).toFixed(3));
+    if (obstacle.type === 'box') obstacle.y = -to.height / 2 + obstacle.height / 2;
+    else if (Number.isFinite(obstacle.y)) obstacle.y = Number((obstacle.y * sy).toFixed(3));
+  }
+  return config;
 }
 
 // Panel paths. An entry ending in `*` matches every path with that prefix.
@@ -305,6 +389,8 @@ const REYNOLDS_FIELDS = [
 ];
 const SPECIES_FIELDS = ['name', 'color', 'size', 'cruiseSpeed', 'maxSpeed', 'turnSpeed'];
 const ENERGY_FIELDS = ['grazeRate', 'metabolismMultiplier'];
+// Every energy knob, hidden in tier 6 while energy is off.
+const ENERGY_PATHS = [...ECOLOGY];
 // Per-species radii of hunting (tier 3) and panic (tier 4). The release
 // radius and the heading signal radius wait for tier 6, which shows every
 // field: one only stops a fish flickering at the edge, the other belongs to
@@ -374,33 +460,40 @@ export const TIERS = [
   },
   {
     number: 5,
-    title: 'Energy and plankton',
+    // Was "Energy and plankton" until 2026-12-02. Energy (stores, costs,
+    // plankton, starving) is off and hidden in tiers 5 and 6 until it is
+    // redone; the code stays (ecology.enabled).
+    title: 'Many species',
     configure(config) {
+      withoutEcology(config);
       withoutDetails(config);
       withTunedGold(config, { keepTank: true });
-      withSchoolsScaledFromGold(config);
+      withSpeciesFromSize(config);
     },
-    globals: [...BASICS, ...TRAITS, ...PREDATION, ...PANIC, ...FOOD_WEB, ...ECOLOGY],
-    hidden: [...DETAILS, ...PANIC_FINE, ...ECOLOGY_FINE],
-    schoolFields: [
-      ...REYNOLDS_FIELDS,
-      ...SPECIES_FIELDS,
-      ...HUNT_FIELDS,
-      ...PANIC_FIELDS,
-      ...ENERGY_FIELDS,
-    ],
+    globals: [...BASICS, ...TRAITS, ...PREDATION, ...PANIC, ...FOOD_WEB],
+    hidden: [...DETAILS, ...PANIC_FINE],
+    schoolFields: [...REYNOLDS_FIELDS, ...SPECIES_FIELDS, ...HUNT_FIELDS, ...PANIC_FIELDS],
     allowSchoolEditing: true,
   },
   {
     number: 6,
-    title: 'Full ecosystem',
+    // Was "Full ecosystem" until 2026-12-02: the finer mechanisms are hidden
+    // (pulse panic, energy), and this tier is tier 5's species in a tank
+    // with obstacles, the provisional last tier.
+    title: 'Simulation',
     configure(config) {
+      withoutEcology(config);
+      withoutDetails(config);
       withTunedGold(config, { keepTank: true });
-      withSchoolsScaledFromGold(config);
+      withSpeciesFromSize(config);
+      withObstacles(config);
     },
     // null = no filter: every parameter, and schools can be added or removed.
+    // Energy is the exception while it is off (see tier 5).
     globals: null,
+    hidden: ENERGY_PATHS,
     schoolFields: null,
+    hiddenSchoolFields: ENERGY_FIELDS,
     core: FULL_CORE,
     allowSchoolEditing: true,
   },
@@ -434,7 +527,8 @@ function visibility(tier) {
       !matchesPath(PULSE_ONLY, spec.path),
     schoolField: (field) =>
       (tier.schoolFields === null || tier.schoolFields.includes(field)) &&
-      !PULSE_ONLY_SCHOOL_FIELDS.includes(field),
+      !PULSE_ONLY_SCHOOL_FIELDS.includes(field) &&
+      !(tier.hiddenSchoolFields ?? []).includes(field),
   };
 }
 

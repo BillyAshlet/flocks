@@ -92,3 +92,26 @@ test('look-ahead ray hits tank walls and obstacles alike', () => {
   // Swimming away from the wall.
   assert.equal(castRay(clearanceAt, [wallX - 0.2, 1, 0], [-1, 0, 0], 0.5, 0.05), Infinity);
 });
+
+test('sight is blocked by a box, a pillar and a ring’s frame, not by its hole', async () => {
+  const { prepareSightObstacles, sightBlocked, obstacleSignedDistance } = await import('./distance-field.js');
+  const config = createDefaultConfig();
+  config.obstacles = {
+    enabled: true,
+    box: { enabled: true, type: 'box', x: 0, y: 0, z: 0, rotationX: 0, rotationY: 0.4, rotationZ: 0, width: 0.4, height: 0.4, depth: 0.4 },
+    pillar: { enabled: true, type: 'pillar', x: 2, z: 0, radius: 0.2 },
+    ring: { enabled: true, type: 'ring', x: -2, y: 0, z: 0, rotationX: 0, rotationY: 0, rotationZ: 0, width: 1, height: 1, thickness: 0.08, holeDiameter: 0.5, frameDepth: 0.1 },
+  };
+  const prepared = prepareSightObstacles(config);
+  // Through the box, then just past it.
+  assert.equal(sightBlocked(-0.6, 0, 0, 0.6, 0, 0, prepared), true);
+  assert.equal(sightBlocked(-0.6, 0.6, 0, 0.6, 0.6, 0, prepared), false);
+  // Past the pillar at any height, and beside it.
+  assert.equal(sightBlocked(1.5, 1, -0.1, 2.5, -1, 0.1, prepared), true);
+  assert.equal(sightBlocked(1.5, 0, 0.5, 2.5, 0, 0.5, prepared), false);
+  // Through the ring's hole (along its axis, z) is clear; through its frame is not.
+  assert.equal(sightBlocked(-2, 0, -0.5, -2, 0, 0.5, prepared), false);
+  assert.equal(sightBlocked(-2, 0.4, -0.5, -2, 0.4, 0.5, prepared), true);
+  // The pillar's distance is horizontal only.
+  assert.ok(Math.abs(obstacleSignedDistance([2.5, 3, 0], config.obstacles.pillar) - 0.3) < 1e-9);
+});

@@ -41,6 +41,7 @@ test('tier 4 introduces only the core panic knobs; the finer ones wait for tier 
     'relations.panicSeparationBoost',
     'relations.panicSeparationPower',
     'relations.panicFollowWeight',
+    'relations.panicSpeedBoost',
   ];
   // The rest of PANIC_FINE belongs to the pulse model and is hidden
   // everywhere (PULSE_ONLY).
@@ -76,28 +77,19 @@ function introducedResearch(number, pick) {
     .sort();
 }
 
-test('tier 5 introduces the food web and the core energy knobs; the rest wait for tier 6', () => {
+test('tier 5 introduces the food web; energy is off and hidden in tiers 5 and 6', () => {
   assert.deepEqual(
     introducedResearch(5, (scope, spec) => scope.isNewGlobal(spec)),
-    [
-      'ecology.basalRate',
-      'ecology.basalSizeExponent',
-      'ecology.burstMetabolicRate',
-      'ecology.capacitySizeExponent',
-      'ecology.captureEnergyPerSize',
-      'ecology.energyCapacity',
-      'ecology.energyShareLocal',
-      'ecology.energyShareSchool',
-      'ecology.planktonEnergy',
-      'plankton.regrowSeconds',
-      'relations.KMax',
-    ]
+    ['relations.KMax']
   );
-  const scope = tierPanelScope(5);
-  assert.equal(scope.isNewSchoolField('grazeRate'), true);
-  assert.equal(scope.isNewSchoolField('metabolismMultiplier'), true);
-  assert.equal(scope.showGlobal({ path: 'ecology.grazeHungerRatio' }), false);
-  assert.equal(tierPanelScope(6).isDetailGlobal({ path: 'ecology.grazeHungerRatio' }), true);
+  for (const number of [5, 6]) {
+    const scope = tierPanelScope(number);
+    assert.equal(scope.showSchoolField('grazeRate'), false, `tier ${number}`);
+    assert.equal(scope.showSchoolField('metabolismMultiplier'), false, `tier ${number}`);
+    assert.equal(scope.showGlobal({ path: 'ecology.basalRate' }), false, `tier ${number}`);
+    assert.equal(scope.showGlobal({ path: 'plankton.regrowSeconds' }), false, `tier ${number}`);
+    assert.equal(tierConfig(number).ecology.enabled, false, `tier ${number}`);
+  }
 });
 
 test('tiers 1 to 5 mark everything they add; tier 6 marks its core and folds the rest', () => {
@@ -114,13 +106,9 @@ test('tiers 1 to 5 mark everything they add; tier 6 marks its core and folds the
     );
   }
   const core = introducedResearch(6, (scope, spec) => scope.isNewCoreGlobal(spec));
-  assert.deepEqual(core, [
-    'ecology.debtSettleSeconds',
-    'ecology.desperation',
-    'ecology.desperationDebt',
-    'ecology.desperationEnterRatio',
-    'ecology.desperationSpeedBoost',
-  ]);
+  // Its core mechanisms (pulse panic's details, energy's adrenaline and
+  // debt) are all hidden for now, so tier 6 marks nothing as core.
+  assert.deepEqual(core, []);
   const scope = tierPanelScope(6);
   assert.equal(scope.isDetailGlobal({ path: 'relations.evadeLateralWeight' }), true);
   // The pulse panic model's knobs are hidden everywhere, tier 6 included.
@@ -133,4 +121,18 @@ test('body size is on the tier 1 panel but only costs speed and turning from tie
   assert.equal(tierConfig(1).traits.enabled, false);
   assert.equal(tierConfig(2).traits.enabled, true);
   assert.equal(tierPanelScope(2).isNewSchoolField('size'), false);
+});
+
+test('tier 6 obstacles follow a tank resized in tier 5: positions scale, stones stay on the floor', async () => {
+  const { fitObstaclesToTank } = await import('./tiers.js');
+  const config = tierConfig(6);
+  const from = { ...config.tank };
+  const before = structuredClone(config.obstacles);
+  config.tank.width = from.width * 1.5;
+  config.tank.height = from.height * 0.5;
+  fitObstaclesToTank(config, from);
+  assert.ok(Math.abs(config.obstacles.pillarA.x - before.pillarA.x * 1.5) < 1e-3);
+  assert.equal(config.obstacles.pillarA.radius, before.pillarA.radius);
+  assert.equal(config.obstacles.stone.y, -config.tank.height / 2 + config.obstacles.stone.height / 2);
+  assert.ok(Math.abs(config.obstacles.ring.y - before.ring.y * 0.5) < 1e-3);
 });

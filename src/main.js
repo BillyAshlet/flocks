@@ -24,9 +24,10 @@ import { createSimClient } from './sim-client.js';
 import { SchoolRenderer } from './school-renderer.js';
 import { ExperimentCameraController } from './experiment-camera.js';
 import { createExperimentDebug } from './experiment-debug.js';
+import { createObstacleRenderer } from './obstacle-renderer.js';
 import { TimeShortcutController } from './time-shortcuts.js';
 import { SchoolVisualizer } from './school-visualizer.js';
-import { TIER_COUNT, tierConfig, tierPanelScope } from './tiers.js';
+import { TIER_COUNT, fitObstaclesToTank, tierConfig, tierPanelScope } from './tiers.js';
 import {
   CHAPTERS,
   FIRST_CHAPTER,
@@ -145,6 +146,9 @@ async function bootstrap() {
   // `view` is that step seen from outside: the readers never touch the engine.
   const schoolRenderer = new SchoolRenderer(scene);
   schoolRenderer.rebuild(view);
+  // Obstacles are drawn from the config the drawn step belongs to.
+  const obstacleRenderer = createObstacleRenderer(scene);
+  obstacleRenderer.sync(view.config);
   const cameraController = new ExperimentCameraController({
     camera,
     renderer,
@@ -216,6 +220,8 @@ async function bootstrap() {
     // once turned tier 1 into the whole ecosystem.
     restoreDefaults() {
       stage = tierConfig(runsFor(route));
+      // Tiers 5 and 6 share their species, so both go back to the defaults.
+      if (sharesSpecies(route)) sharedSpecies = speciesOf(stage);
       return this.applyConfig('rebuildScene');
     },
     exportConfig() {
@@ -399,6 +405,39 @@ async function bootstrap() {
     debug?.pane?.refresh();
   }
 
+  // Tier 5's species figure replaces the whole list of schools (and the
+  // tank's size) at once; that needs a new tank and new school tabs.
+  function setFigureSpecies({ schools, tank } = {}) {
+    const before = { schools: stage.schools, tank: { ...stage.tank } };
+    if (schools) stage.schools = deepClone(schools);
+    if (tank) Object.assign(stage.tank, tank);
+    try {
+      controller.applyConfig('rebuildScene');
+    } catch (error) {
+      // A rejected change must not stay in the stage.
+      stage.schools = before.schools;
+      stage.tank = before.tank;
+      console.warn('[flocks species]', error.message);
+      return;
+    }
+    debug?.rebuildPane();
+  }
+
+  // Tier 6's terrain figure replaces the obstacles at once; the distance
+  // field is rebuilt for them.
+  function setFigureObstacles(obstacles) {
+    const before = stage.obstacles;
+    stage.obstacles = deepClone(obstacles);
+    try {
+      controller.applyConfig('rebuildField');
+    } catch (error) {
+      stage.obstacles = before;
+      console.warn('[flocks obstacles]', error.message);
+      return;
+    }
+    debug?.rebuildPane();
+  }
+
   function resetFigureParam(path) {
     const fallback = getPath(tierConfig(runsFor(route)), path);
     if (!Number.isFinite(fallback)) return null;
@@ -465,6 +504,8 @@ async function bootstrap() {
       onRadiusReset: resetFigureRadius,
       onParamChange: setFigureParam,
       onParamReset: resetFigureParam,
+      onSpeciesChange: setFigureSpecies,
+      onObstaclesChange: setFigureObstacles,
       getState: paperState,
       onChapter: goToTier,
       onHome: () => showRoute({ page: 'home' }, { push: true }),
@@ -472,13 +513,50 @@ async function bootstrap() {
     document.title = `flocks · ${tier.title}`;
   }
 
+  // What each page was last running, keyed by its path, so a parameter tuned
+  // on one tier is still there after visiting another. Lives only as long as
+  // the page: a reload starts every tier from its defaults again.
+  const configsByPath = new Map();
+
   // Every route change rebuilds the scene from that tier's configuration.
   // Home runs the final tier so visitors first see the full ecosystem.
+  // Tiers 5 and 6 share one community: the species (size, count, and any
+  // panel edits to them), the tank's size and the size window (k, KMax). What
+  // a reader builds in tier 5 is what tier 6 puts among its obstacles, and
+  // back. Taken from the tier being left, given to the one entered.
+  const SPECIES_TIERS = [5, 6];
+  let sharedSpecies = null;
+  function sharesSpecies(where) {
+    return where?.page === 'tier' && SPECIES_TIERS.includes(where.number);
+  }
+  function speciesOf(config) {
+    return {
+      schools: deepClone(config.schools),
+      tank: { width: config.tank.width, height: config.tank.height, depth: config.tank.depth },
+      k: config.relations.k,
+      KMax: config.relations.KMax,
+    };
+  }
+  function withSharedSpecies(config, shared) {
+    const from = { width: config.tank.width, height: config.tank.height, depth: config.tank.depth };
+    config.schools = deepClone(shared.schools);
+    Object.assign(config.tank, shared.tank);
+    config.relations.k = shared.k;
+    config.relations.KMax = shared.KMax;
+    fitObstaclesToTank(config, from);
+  }
+
   function showRoute(next, { push = false } = {}) {
+    configsByPath.set(routePath(route), deepClone(current));
+    // Leaving tier 5 or 6: their species, tank and size window are the
+    // reader's, and the other of the two takes them over.
+    if (sharesSpecies(route)) sharedSpecies = speciesOf(current);
     route = next;
     const number = runsFor(route);
     controller.panelScope = tierPanelScope(number);
-    stage = tierConfig(number);
+    const kept = configsByPath.get(routePath(route));
+    stage = kept ? deepClone(kept) : tierConfig(number);
+    if (sharesSpecies(route) && sharedSpecies) withSharedSpecies(stage, sharedSpecies);
     controller.applyConfig('rebuildScene');
     if (route.page === 'tier') debug.rebuildPane();
     renderChrome();
@@ -613,6 +691,7 @@ async function bootstrap() {
       timeScale: current.runtime.timeScale,
       fixedDt: current.runtime.fixedDt,
     }) ?? view;
+    obstacleRenderer.sync(view.config);
     if (view.generation !== drawnGeneration) {
       drawnGeneration = view.generation;
       drawnConfig = view.config;

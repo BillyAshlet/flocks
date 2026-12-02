@@ -142,8 +142,8 @@ export const TIER_TEXT = {
       {
         heading: 'What you are looking at',
         paragraphs: [
-          'flocks is a fish-school system grown out of Craig Reynolds’ boids, one rule at a time. The tank is running all of it at once: three species of different sizes, hunting, panic that spreads through a school, energy, plankton, and a few finer mechanisms.',
-          'No fish knows the shape of its school. Each one follows local rules and looks only at the fish around it; the pods, startles, chases and die-offs come from that.',
+          'flocks is a fish-school system grown out of Craig Reynolds’ boids, one rule at a time. The tank is running all of it at once: species of different sizes, hunting, panic that spreads through a school, and obstacles that fish swim around and cannot see through.',
+          'No fish knows the shape of its school. Each one follows local rules and looks only at the fish around it; the pods, startles and chases come from that.',
         ],
       },
       {
@@ -574,124 +574,92 @@ export const TIER_TEXT = {
   },
   5: {
     added:
-      'Energy and plankton: fish must eat or starve; a middle species, Blue, joins.',
+      'Many species. Each one is only a body size, and who hunts who comes from the sizes.',
+    // Rewritten 2026-12-02 in Billy's voice, from the draft that rebuilt this
+    // tier. Before that it was "Energy and plankton", now off and hidden.
     why: [
-      'Without energy, nothing has a reason to hunt. But once hunters have to eat, the smallest fish would simply be eaten out, so I added plankton: the small fish need something to live on.',
-      'Plankton grows in actual places in the water. Where fish graze, it runs out and slowly grows back. It used to be a single number for the whole tank with dots drawn on top; the picture was showing food that existed nowhere in the model, so I made it real.',
-      'Swimming costs energy, and swimming fast costs much more. I got one thing backwards at first. Kleiber’s law says energy use per kilogram falls as animals get bigger, but total energy use still rises: a whale eats more than a minnow. Fixing that, and giving bigger fish bigger energy stores, is what finally let the large fish survive.',
-      'A middle species, Blue, joins here, so there is a real food chain.',
-      'Energy is shared, a little. When a fish eats, it keeps half. Three tenths go to fish of its own species near it, within a fixed radius, and one fifth goes to its whole school. I wanted it to be a bit more balanced: the nearby share means a pod eats well together or starves together, and the school-wide share is a small floor so one unlucky fish doesn’t starve while the rest are fed. Nothing crosses species, because that would pass what prey eat on to their predators.',
-      'Who hunts whom is decided by body size, but only inside a window. A fish hunts another only if it is at least 1.35 times bigger and at most 2.5 times bigger. Beyond that, the prey is too small to be worth chasing, the way a whale doesn’t chase a single krill. With three species, this window shapes the whole food web. Gold is size 1, Blue 1.5, Red 2.25. With the upper edge at 2.5, Red eats both Blue and Gold, and Blue eats Gold. Pull the upper edge below 2.25 and Red stops treating Gold as food: the web turns into a straight line, Gold → Blue → Red, and Red can only eat Blue.',
+      'By tier 4, all the mechanisms I wanted are already there: the three rules, body size, hunting and panic. So in this tier I don’t add a new rule. I give the tank to you. Put two or more species in, and see what they do to each other.',
+      'For me, a species is just a body size. Its speed, its turning, how far it can sense, all of these come from the size, by the scaling in tier 2. I don’t tune any species by hand. Who hunts who also comes from size: a fish only hunts another one when their size ratio is inside a window. So the sizes you choose, that is your food web.',
+      'How many fish each species has, you decide. The small mark on the count slider comes from Damuth’s law: in nature, bigger animals live more sparsely. You can follow it or not. It is only a reference.',
+      'Energy is turned off for now. Before, fish ate plankton and could starve, but I want to do this part again. Without energy, fish don’t breed and don’t starve, and hunting only makes the prey fewer. So the interesting part is in the first few minutes.',
     ],
-    watch:
-      'A hungry Red too weak to sprint catches less, grows hungrier, and starves.',
+    watch: 'Blue chasing Gold, Red chasing both of them. Every time a school meets a hunter, it splits and goes around it.',
     model: {
       sections: [
         {
-          title: 'Energy store',
+          title: 'Species from size',
+          // The species figure: sizes on an axis, the food web, counts and the tank.
+          figure: 'species',
           text: [
-            'Each fish carries energy E, in abstract units. The store grows faster than body size, so a large fish can go longer without food. Fish start at about 82% full, give or take a quarter, and die when E reaches zero.',
+            'Every species is Gold at another body length. Its radii grow with its length, all of them: the three rules’, hunting and panic, so a fish senses about as many body lengths whatever its size. Weights and view cones are proportions and stay Gold’s. Speed and turning follow the quarter-power scaling of tier 2.',
           ],
-          formulas: [`E_{\\max} = ${E1}\\,${B}^{${ALPHA_E}}`],
+          formulas: [`R(${B}) = ${B}\\,R(1),\\qquad \\text{speed} \\propto ${B}^{1/4},\\qquad \\text{turning} \\propto ${B}^{-3/4}`],
           where: [
-            { tex: 'E', name: 'energy', meaning: 'what a fish has left; it dies at zero' },
-            { tex: 'E_{\\max}', name: 'energy store', meaning: 'the most a fish of this size can hold', value: ({ config, school }) => energyCapacityFor(config, school) },
-            { tex: B, name: 'body size', meaning: 'size relative to Gold', value: ({ school }) => school.size },
-            { tex: E1, name: 'store at size 1', meaning: 'the most a size-1 fish can hold', value: ({ config }) => config.ecology.energyCapacity },
-            { tex: ALPHA_E, name: 'store exponent', meaning: 'how fast the store grows with size; above 1, bigger fish last longer', value: ({ config }) => config.ecology.capacitySizeExponent },
+            { tex: B, name: 'body size', meaning: 'length relative to Gold' },
+            { tex: 'R', name: 'any radius', meaning: 'separation, alignment, cohesion, hunting and panic radii' },
           ],
         },
         {
-          title: 'The cost of living',
+          title: 'How many',
           text: [
-            'Every fish burns energy all the time, more when it sprints after prey. Both costs rise with a power of size, 0.75 by default (Kleiber): a big fish burns more in total, less per unit of body. A fish may only sprint while it holds at least a third of its store.',
+            'Each species’ count is set by hand. The tick on its slider is Damuth’s law: population density falls as body mass to the −3/4, so as length to the −9/4, times the tank’s volume. It is scaled to 400 Gold in this tank.',
           ],
-          formulas: [
-            `\\frac{dE}{dt} = -\\,${MULT}\\,${B}^{${ALPHA_MU}}\\left(${MU0} + ${MUB}\\,[\\text{sprinting}]\\right) + \\text{income}`,
-          ],
+          formulas: [`N(${B}) \\approx 400\\;${B}^{-9/4}\\;\\frac{V}{51.8\\ \\text{m}^3}`],
           where: [
-            { tex: MU0, name: 'resting cost', meaning: 'energy per second a size-1 fish burns just by living', value: ({ config }) => config.ecology.basalRate, unit: '/s' },
-            { tex: MUB, name: 'sprint cost', meaning: 'extra energy per second while sprinting', value: ({ config }) => config.ecology.burstMetabolicRate, unit: '/s' },
-            { tex: MULT, name: 'metabolism multiplier', meaning: 'this species’ own scaling of both costs', value: ({ school }) => school.metabolismMultiplier },
-            { tex: B, name: 'body size', meaning: 'size relative to Gold', value: ({ school }) => school.size },
-            { tex: ALPHA_MU, name: 'cost exponent', meaning: 'Kleiber scaling: below 1, costs grow with size but slower than size', value: ({ config }) => config.ecology.basalSizeExponent },
-            { tex: '[\\text{sprinting}]', name: 'sprinting', meaning: '1 while lunging at prey, 0 otherwise' },
-            { tex: 'c_{\\text{rest}}', name: 'burn at rest', meaning: 'what a fish of the edited school burns per second without sprinting', value: ({ config, school }) => metabolicRate(config, school, false), unit: '/s' },
-            { tex: 't_{\\text{starve}}', name: 'time to starve', meaning: 'how long a full fish of the edited school lasts at rest', value: ({ config, school }) => energyCapacityFor(config, school) / metabolicRate(config, school, false), unit: ' s' },
+            { tex: 'N', name: 'suggested count', meaning: 'how many fish of this size scaling suggests' },
+            { tex: 'V', name: 'tank volume', meaning: 'width × height × depth', value: ({ config }) => config.tank.width * config.tank.height * config.tank.depth, unit: ' m³' },
           ],
         },
         {
-          title: 'Plankton',
+          title: 'Who hunts whom',
           text: [
-            'Plankton lives in particles scattered in clumps through the tank. Each holds three bites; an emptied particle comes back whole after t_regrow seconds. A fish that is not chasing prey and is below 80% full tries to graze several times a second, more often if it is big, and takes a few whole bites from what is within reach: fewer where the plankton is thin, but at least one. A fish below half full also steers toward plankton it can sense; while chasing prey that pull is weakened like its pull toward its school.',
+            'The size window from tier 3 now has an upper edge. A fish hunts another only if it is at least k and at most KMax times bigger; beyond KMax the prey is too small to be worth chasing. With several species this window draws the whole food web: a chain, a web, or species that ignore each other.',
           ],
-          formulas: [
-            `\\text{attempts per second} = 4\\,${GRAZE}\\,${B}^{0.45},\\qquad n = \\max\\!\\left(1,\\ \\operatorname{round}\\,\\min\\!\\left(S,\\ \\frac{4\\,S}{S + 1.57}\\right)\\right)`,
-            `\\text{gain} = ${EP}\\,\\frac{n}{4}`,
-          ],
+          formulas: [`\\text{hunts if } ${KREL} \\le \\frac{b_{\\text{hunter}}}{b_{\\text{prey}}} \\le ${KMAX}`],
           where: [
-            { tex: GRAZE, name: 'grazing rate', meaning: 'how often this species tries to graze', value: ({ school }) => school.grazeRate },
-            { tex: 'S', name: 'bites in reach', meaning: 'plankton bites within 0.3 of the fish' },
-            { tex: 'n', name: 'bites taken', meaning: 'whole bites taken in one attempt, at most 4' },
-            { tex: '1.57', name: 'half-saturation', meaning: 'bites in reach at which a fish gets half its full helping' },
-            { tex: EP, name: 'bite energy', meaning: 'energy of a full helping of 4 bites', value: ({ config }) => config.ecology.planktonEnergy },
-            { tex: TREGROW, name: 'regrow time', meaning: 'seconds before an emptied particle is whole again', value: ({ config }) => config.plankton.regrowSeconds, unit: ' s' },
-          ],
-        },
-        {
-          title: 'Sharing a meal',
-          text: [
-            'The eater keeps most of a plankton meal. A share is split on the spot among fish of its own species within 0.25, and another goes to a pool that is divided among all living fish of the school on the next step. A caught prey is worth energy in proportion to its size and is split the same way.',
-          ],
-          formulas: [
-            `\\text{eater: } 1 - ${SNEAR} - ${SSCHOOL},\\qquad \\text{nearby, same species: } ${SNEAR},\\qquad \\text{school pool: } ${SSCHOOL}`,
-            `\\text{capture gain} = ${KAPPA}\\,b_{\\text{prey}}`,
-          ],
-          where: [
-            { tex: SNEAR, name: 'nearby share', meaning: 'split on the spot among same-species fish within 0.25', value: ({ config }) => config.ecology.energyShareLocal },
-            { tex: SSCHOOL, name: 'school share', meaning: 'put in a pool divided among the whole school', value: ({ config }) => config.ecology.energyShareSchool },
-            { tex: KAPPA, name: 'catch energy', meaning: 'energy per unit of prey body size', value: ({ config }) => config.ecology.captureEnergyPerSize },
-            { tex: 'b_{\\text{prey}}', name: 'prey size', meaning: 'body size of the fish caught' },
-          ],
-        },
-        {
-          title: 'The food web',
-          text: [
-            'The size window from tier 3 now has an adjustable upper edge. With three sizes it decides whether the largest fish also eats the smallest (a web) or only the middle one (a chain).',
-          ],
-          formulas: [
-            `\\text{hunts if } ${KREL} \\le \\frac{b_{\\text{hunter}}}{b_{\\text{prey}}} \\le ${KMAX}`,
-          ],
-          where: [
-            { tex: KMAX, name: 'upper edge', meaning: 'the largest size ratio still worth chasing', value: ({ config }) => config.relations.KMax },
             { tex: KREL, name: 'hunting threshold', meaning: 'the smallest size ratio that makes a hunter, from tier 3', value: ({ config }) => config.relations.k },
+            { tex: KMAX, name: 'upper edge', meaning: 'the largest size ratio still worth chasing', value: ({ config }) => config.relations.KMax },
           ],
         },
         {
           title: 'Where this differs from textbook boids',
           list: [
-            'Boids have no internal state; here every fish carries energy, and hunger decides whether it grazes, steers toward food, or may sprint.',
-            'Plankton is spatial and depletable, so where a school swims decides whether it eats.',
-            'Fish do not reproduce: a school that loses members does not recover them.',
+            'A species has one free parameter, its size; everything else is derived from it.',
+            'Fish do not breed or starve here: hunting only thins the prey. Energy is off until it is redone.',
           ],
         },
       ],
     },
   },
   6: {
-    added: 'The finer mechanisms, each with its own switch.',
+    added: 'Obstacles: stones, pillars and rings that fish swim around and cannot see through.',
+    // Draft (2026-12-02), from the discussion that rebuilt this tier; Billy
+    // to rewrite. The EvoFlock paragraph is his, kept from before. The finer
+    // mechanisms this tier used to show (tipping point, copying heading,
+    // adrenaline, debt) are hidden while panic and energy are reworked.
     why: [
-      'The last tier is the small things I tuned so it feels more like biology. Each one has its own switch, so you can turn it off and see what it was doing.',
-      'Tipping point. When fear passes a threshold, a school stops turning together and breaks apart, each fish for itself. I used a switch instead of a smooth blend, because I wanted the feeling of something giving way.',
-      'Copying heading. Scared fish copy which way their neighbors are going, not where they are. Pulling scared fish toward each other would make them clump, the opposite of a school bursting outward.',
-      'Adrenaline. A starving fish gets something like an adrenaline rush: its sprint becomes faster and cheaper. But the cost doesn’t vanish; part of it is paid back over the next seconds. Right after the lunge it seems fine; the bill arrives later, when the fish is already weaker.',
-      'Beyond those, a lot of what’s here is small numbers I adjusted by watching.',
+      'This is where the tiers stop for now: everything from the tiers before, in a tank that is no longer empty.',
+      'An empty tank is a strange place for fish. Hunting there is too easy: nothing breaks a hunter’s line of sight and there is nowhere to hide. So this tier adds the simplest terrain: stones on the floor, pillars from floor to ceiling, and rings to swim through.',
+      'Obstacles block sight as well as swimming. A fish behind a pillar is out of sight of its school and of the hunter, and panic does not pass through a stone. Fish steer around them the same way they steer away from the walls in tier 1.',
       'This is also where I hit a wall. The parameters affect each other in non-linear ways, and tuning them by hand gets very hard. Craig Reynolds describes the same problem in EvoFlock, where he evolves the parameters instead of tuning them by hand.',
     ],
-    watch:
-      'A starving Red sprinting on borrowed energy, and schools breaking apart under heavy panic.',
+    watch: 'A school splitting around a pillar and joining up behind it, and prey slipping out of a hunter’s sight behind a stone.',
     model: {
       sections: [
+        {
+          title: 'Obstacles',
+          // The terrain figure: the tank from above, shapes to drag, add and resize.
+          figure: 'terrain',
+          text: [
+            'Three shapes: a stone resting on the floor, a pillar from floor to ceiling, and a ring, a panel with a round hole to swim through. Fish steer around them exactly as they steer away from the walls (tier 1): each looks ahead along its heading and turns until the way is clear.',
+          ],
+        },
+        {
+          title: 'Sight',
+          text: [
+            'An obstacle between two fish hides each from the other, so the pair does not interact at all: neither keeps apart from, follows or moves toward the other, a hunter neither senses nor locks on to prey behind it, prey does not sense a hunter behind it, and panic does not pass through it. A ring’s hole is open: fish see each other through it.',
+          ],
+        },
         // Copying heading and the tipping point belong to the pulse panic
         // model. Hidden (not rendered) while the panic wave runs, until they
         // are rewritten or removed.
@@ -735,8 +703,12 @@ export const TIER_TEXT = {
             { tex: POUT, name: 'rejoin threshold', meaning: 'panic it must fall to before it rejoins', value: ({ config }) => config.relations.panicScatterExit },
           ],
         },
+        // Adrenaline, the debt and their switches belong to energy, which is
+        // off in tiers 5 and 6 until it is redone (2026-12-02). Hidden, not
+        // deleted.
         {
           title: 'Adrenaline',
+          hidden: true,
           text: [
             'When a fish’s energy drops below a fraction q_in of its store, it becomes desperate for t_d seconds: it may sprint whatever its energy, sprints faster and pursues harder. Afterwards it is exhausted, slower in everything, until it has eaten back up to q_out of its store. Only then can it become desperate again.',
           ],
@@ -756,6 +728,7 @@ export const TIER_TEXT = {
         },
         {
           title: 'The debt',
+          hidden: true,
           text: [
             'While desperate, a fish pays only part of each sprint at once; the rest becomes debt. Resting costs are always paid in full. Debt is paid off at a steady rate on top of normal costs, so it is gone t_settle seconds after the last sprint that added to it. Eating does not clear it.',
           ],
@@ -773,6 +746,7 @@ export const TIER_TEXT = {
         },
         {
           title: 'Switches',
+          hidden: true,
           // The copying-heading and tipping-point switches left the list with
           // their sections (hidden while the panic wave runs).
           list: [
@@ -786,8 +760,13 @@ export const TIER_TEXT = {
             'The smallest neighbor radius, and how separation and cohesion fall off with distance.',
             'How strongly species push each other apart, the force cap, the pitch limit and the wander.',
             'The finer panic settings from tier 4: how far sideways a fish flees, and how far ahead it aims away from the hunter.',
-            'The finer energy settings from tier 5: store size and its scaling, grazing thresholds and reach, and plankton particle settings.',
           ],
+        },
+        {
+          title: 'Species',
+          // Inherited from tier 5: the same species figure.
+          figure: 'species',
+          text: ['The species are tier 5’s and work the same way as there: each is set by its body size alone, and who hunts whom follows from the sizes.'],
         },
       ],
     },

@@ -122,42 +122,69 @@ export function deriveSchool(config, school) {
 
 export function deriveExperiment(config) {
   const schools = config.schools.map((school) => deriveSchool(config, school));
-  let cellSize = 0;
-  for (const value of schools) {
-    // Every radius a pair test uses must fit in one hash cell. Once separation
-    // and alignment radii were set directly they could exceed the cohesion
-    // radius, and pairs beyond the cell would silently be missed.
-    cellSize = Math.max(
-      cellSize,
+  const relations = config.relations ?? {};
+  const wave = relations.panicModel === 'wave';
+  // Who hunts and who is hunted, with the relation's hysteresis included
+  // (a hunt already on runs a little past the window).
+  const hunts = schools.map(() => false);
+  const hunted = schools.map(() => false);
+  config.schools.forEach((actor, i) => {
+    config.schools.forEach((target, j) => {
+      if (i === j) return;
+      if (relationForRatio(actor.size / target.size, relations, 'pursuit') === 'pursuit') {
+        hunts[i] = true;
+        hunted[j] = true;
+      }
+    });
+  });
+  // Each school's reach: the farthest any pair test involving one of its fish
+  // needs, counting only the radii in use. Until 2026-12-02 one cell size for
+  // the whole tank was the largest radius of any school, used or not: in
+  // tier 5 it was Red's panic reach (1.41 m), though nothing hunts Red, and
+  // every fish searched cells that wide. Pairs are now found per fish out to
+  // its school's reach (SpatialHash3D.forEachPairWithin).
+  //
+  // The hunting sense radius is not in the reach: it is several times wider
+  // than anything else, and a hunter searching that far pair by pair made
+  // the step slower than the old wide cells. Sensing has its own pass
+  // instead (SpatialHash3D.sumWithin), which uses per-cell sums. Until then
+  // a hunter sensed prey only as far as the neighboring cells went, whatever
+  // huntSenseRadius said.
+  for (let i = 0; i < schools.length; i += 1) {
+    const value = schools[i];
+    const school = config.schools[i];
+    let reach = Math.max(
       value.cohesionRadius,
       value.alignmentRadius,
       value.separationRadius,
-      value.alarmRadius,
-      value.threatRadius,
-      value.lockRadius,
-      value.signalRadius,
-      // The panic wave reaches panicReach and senses a hunter a little
-      // farther than the threat radius. Pulse mode leaves the cell size as
-      // it was.
-      config.relations?.panicModel === 'wave' ? value.panicReach : 0,
-      config.relations?.panicModel === 'wave'
-        ? value.threatRadius * (1 + Math.max(0, config.relations.panicSensingBoost ?? 0))
-        : 0
+      // Different species keep apart within this, the larger fish's size.
+      (config.perception?.crossSeparationScale ?? 0) * school.size
     );
-    // The hunting sense radius is left out on purpose: it is several cells
-    // wide, and cells that big would make every pair test slower. Prey beyond
-    // the neighboring cells are not sensed, so the sense radius reaches only
-    // as far as the cells do.
-  }
-  for (let a = 0; a < config.schools.length; a += 1) {
-    for (let b = a + 1; b < config.schools.length; b += 1) {
-      cellSize = Math.max(
-        cellSize,
-        config.perception.crossSeparationScale *
-          Math.max(config.schools[a].size, config.schools[b].size)
+    if (hunts[i]) {
+      reach = Math.max(reach, value.lockRadius);
+      config.schools.forEach((prey, j) => {
+        if (j !== i && hunted[j]) reach = Math.max(reach, captureRadius(config, school, prey));
+      });
+    }
+    if (hunted[i]) {
+      reach = Math.max(
+        reach,
+        value.threatRadius * (wave ? 1 + Math.max(0, relations.panicSensingBoost ?? 0) : 1),
+        // The panic wave passes panic out to panicReach; the pulse model's
+        // alarm and heading signal have their own radii.
+        wave ? value.panicReach : Math.max(value.alarmRadius, value.signalRadius)
       );
     }
+    value.reach = reach;
+    value.hunts = hunts[i];
+    value.hunted = hunted[i];
   }
+  // Cells as small as the smallest reach, so a small fish searches little;
+  // but not below an eighth of the largest, or a wide hunter would walk
+  // thousands of cells.
+  const reaches = schools.map((value) => value.reach);
+  const cellSize =
+    reaches.length > 0 ? Math.max(Math.min(...reaches), Math.max(...reaches) / 8, 0.05) : 1;
   const totalCount = schools.reduce((sum, item) => sum + item.count, 0);
   return { schools, cellSize, totalCount };
 }
@@ -502,6 +529,134 @@ export class SpatialHash3D {
     return this;
   }
 
+  /**
+   * Per cell and school: how many fish and the sum of their positions, for
+   * sumWithin. Call after build(); `schoolIds[i]` is fish i's school.
+   */
+  buildSchoolSums(schoolIds, schoolCount) {
+    this.schoolIds = schoolIds;
+    this._schoolCount = schoolCount;
+    if (!this._grid) return this;
+    const size = this._cellCount * schoolCount;
+    if (!this._sumCount || this._sumCount.length < size) {
+      this._sumCount = new Int32Array(size);
+      this._sumPos = new Float64Array(size * 3);
+    } else {
+      this._sumCount.fill(0, 0, size);
+      this._sumPos.fill(0, 0, size * 3);
+    }
+    const scale = 1 / this.cellSize;
+    const positions = this.positions;
+    for (let index = 0; index < this.count; index += 1) {
+      if (!this.alive[index]) continue;
+      const offset = index * 3;
+      const cell =
+        ((Math.floor(positions[offset] * scale) - this._minX) * this._ny +
+          (Math.floor(positions[offset + 1] * scale) - this._minY)) *
+          this._nz +
+        (Math.floor(positions[offset + 2] * scale) - this._minZ);
+      const slot = cell * schoolCount + schoolIds[index];
+      this._sumCount[slot] += 1;
+      this._sumPos[slot * 3] += positions[offset];
+      this._sumPos[slot * 3 + 1] += positions[offset + 1];
+      this._sumPos[slot * 3 + 2] += positions[offset + 2];
+    }
+    return this;
+  }
+
+  /**
+   * Count and position sum of the fish within `radius` of (x, y, z) whose
+   * school `wanted[school]` is true, into `out` = [count, sx, sy, sz]. With
+   * `accept`, each fish must also pass accept(index). Exact: a cell wholly
+   * inside the radius adds its per-school sums at once, a cell crossing the
+   * edge is checked fish by fish, a cell wholly outside is skipped. With an
+   * `accept`, a whole cell is added at once only if `wholeCell(cx, cy, cz,
+   * halfDiagonal)` (its center and size) says every fish in it would pass.
+   * Needs buildSchoolSums after build().
+   */
+  sumWithin(x, y, z, radius, wanted, accept, out, wholeCell = null) {
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = 0;
+    out[3] = 0;
+    const r2 = radius * radius;
+    const positions = this.positions;
+    const schoolIds = this.schoolIds;
+    const addFish = (other) => {
+      if (!wanted[schoolIds[other]]) return;
+      const o = other * 3;
+      const dx = positions[o] - x;
+      const dy = positions[o + 1] - y;
+      const dz = positions[o + 2] - z;
+      if (dx * dx + dy * dy + dz * dz > r2) return;
+      if (accept && !accept(other)) return;
+      out[0] += 1;
+      out[1] += positions[o];
+      out[2] += positions[o + 1];
+      out[3] += positions[o + 2];
+    };
+    if (!this._grid) {
+      for (let index = 0; index < this.count; index += 1) if (this.alive[index]) addFish(index);
+      return out;
+    }
+    const size = this.cellSize;
+    const scale = 1 / size;
+    const rings = Math.max(1, Math.ceil(radius * scale));
+    const cx = Math.floor(x * scale) - this._minX;
+    const cy = Math.floor(y * scale) - this._minY;
+    const cz = Math.floor(z * scale) - this._minZ;
+    const schools = this._schoolCount;
+    // Nearest and farthest squared distance from the point to a cell's box,
+    // along one axis; cell `c` spans [(c + min) size, (c + min + 1) size).
+    const span = (p, c, min) => {
+      const lo = (c + min) * size;
+      const hi = lo + size;
+      const near = p < lo ? lo - p : p > hi ? p - hi : 0;
+      const far = Math.max(Math.abs(p - lo), Math.abs(p - hi));
+      return [near * near, far * far];
+    };
+    for (let ix = Math.max(0, cx - rings); ix <= Math.min(this._nx - 1, cx + rings); ix += 1) {
+      const [nx2, fx2] = span(x, ix, this._minX);
+      if (nx2 > r2) continue;
+      for (let iy = Math.max(0, cy - rings); iy <= Math.min(this._ny - 1, cy + rings); iy += 1) {
+        const [ny2, fy2] = span(y, iy, this._minY);
+        if (nx2 + ny2 > r2) continue;
+        const row = (ix * this._ny + iy) * this._nz;
+        for (let iz = Math.max(0, cz - rings); iz <= Math.min(this._nz - 1, cz + rings); iz += 1) {
+          const [nz2, fz2] = span(z, iz, this._minZ);
+          if (nx2 + ny2 + nz2 > r2) continue;
+          const cell = row + iz;
+          if (
+            fx2 + fy2 + fz2 <= r2 &&
+            (!accept ||
+              (wholeCell &&
+                wholeCell(
+                  (ix + this._minX + 0.5) * size,
+                  (iy + this._minY + 0.5) * size,
+                  (iz + this._minZ + 0.5) * size,
+                  size * 0.8661
+                )))
+          ) {
+            for (let school = 0; school < schools; school += 1) {
+              if (!wanted[school]) continue;
+              const slot = cell * schools + school;
+              const n = this._sumCount[slot];
+              if (n === 0) continue;
+              out[0] += n;
+              out[1] += this._sumPos[slot * 3];
+              out[2] += this._sumPos[slot * 3 + 1];
+              out[3] += this._sumPos[slot * 3 + 2];
+            }
+            continue;
+          }
+          const end = this._start[cell + 1];
+          for (let i = this._start[cell]; i < end; i += 1) addFish(this._items[i]);
+        }
+      }
+    }
+    return out;
+  }
+
   /** The old map, kept for the cases the grid cannot take. */
   _buildMap(positions, alive, count = alive.length) {
     this.positions = positions;
@@ -528,9 +683,14 @@ export class SpatialHash3D {
     return this;
   }
 
-  forEachCandidate(index, callback) {
+  /**
+   * Every other fish in the cells around `index`: the 27 next to it, or, with
+   * `reach` (meters), as many rings as cover that distance.
+   */
+  forEachCandidate(index, callback, reach = 0) {
     if (!this.alive[index]) return;
-    if (!this._grid) return this._mapCandidates(index, callback);
+    const rings = Math.max(1, Math.ceil(reach / this.cellSize));
+    if (!this._grid) return this._mapCandidates(index, callback, rings);
     const offset = index * 3;
     const scale = 1 / this.cellSize;
     const cx = Math.floor(this.positions[offset] * scale) - this._minX;
@@ -543,13 +703,10 @@ export class SpatialHash3D {
     const items = this._items;
     // Cells outside the grid hold no fish, so skipping them is the same as the
     // map finding nothing there.
-    for (let x = cx - 1; x <= cx + 1; x += 1) {
-      if (x < 0 || x >= nx) continue;
-      for (let y = cy - 1; y <= cy + 1; y += 1) {
-        if (y < 0 || y >= ny) continue;
+    for (let x = Math.max(0, cx - rings); x <= Math.min(nx - 1, cx + rings); x += 1) {
+      for (let y = Math.max(0, cy - rings); y <= Math.min(ny - 1, cy + rings); y += 1) {
         const row = (x * ny + y) * nz;
-        for (let z = cz - 1; z <= cz + 1; z += 1) {
-          if (z < 0 || z >= nz) continue;
+        for (let z = Math.max(0, cz - rings); z <= Math.min(nz - 1, cz + rings); z += 1) {
           const cell = row + z;
           const end = start[cell + 1];
           for (let i = start[cell]; i < end; i += 1) {
@@ -561,16 +718,16 @@ export class SpatialHash3D {
     }
   }
 
-  _mapCandidates(index, callback) {
+  _mapCandidates(index, callback, rings = 1) {
     const offset = index * 3;
     const [cx, cy, cz] = this.cellOf(
       this.positions[offset],
       this.positions[offset + 1],
       this.positions[offset + 2]
     );
-    for (let x = cx - 1; x <= cx + 1; x += 1) {
-      for (let y = cy - 1; y <= cy + 1; y += 1) {
-        for (let z = cz - 1; z <= cz + 1; z += 1) {
+    for (let x = cx - rings; x <= cx + rings; x += 1) {
+      for (let y = cy - rings; y <= cy + rings; y += 1) {
+        for (let z = cz - rings; z <= cz + rings; z += 1) {
           const bucket = this.cells.get(this.key(x, y, z));
           if (!bucket) continue;
           for (const other of bucket) {
@@ -625,6 +782,73 @@ export class SpatialHash3D {
             for (let i = start[cell]; i < end; i += 1) {
               const other = items[i];
               if (other > index) callback(index, other);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Every pair within reach, once, the lower index first. `reach[i]` is how
+   * far fish i needs to look (its school's reach). Each fish searches as many
+   * rings of cells as cover its own reach, and a pair is handed over by the
+   * fish that reaches farther (the lower index on a tie), whose search covers
+   * the pair whichever fish needs it. Small fish therefore search little,
+   * however wide a hunter elsewhere in the tank looks.
+   *
+   * Pairs farther apart than either reach may still be handed over (cells
+   * are cubes); every test checks its own distance.
+   */
+  forEachPairWithin(reach, callback) {
+    if (!this._grid) {
+      for (let index = 0; index < this.count; index += 1) {
+        if (!this.alive[index]) continue;
+        const own = reach[index];
+        this._mapCandidates(
+          index,
+          (other) => {
+            const theirs = reach[other];
+            if (theirs > own || (theirs === own && other < index)) return;
+            callback(Math.min(index, other), Math.max(index, other));
+          },
+          Math.max(1, Math.ceil(own / this.cellSize))
+        );
+      }
+      return;
+    }
+    const positions = this.positions;
+    const alive = this.alive;
+    const scale = 1 / this.cellSize;
+    const nx = this._nx;
+    const ny = this._ny;
+    const nz = this._nz;
+    const start = this._start;
+    const items = this._items;
+    for (let index = 0; index < this.count; index += 1) {
+      if (!alive[index]) continue;
+      const own = reach[index];
+      const rings = Math.max(1, Math.ceil(own * scale));
+      const offset = index * 3;
+      const cx = Math.floor(positions[offset] * scale) - this._minX;
+      const cy = Math.floor(positions[offset + 1] * scale) - this._minY;
+      const cz = Math.floor(positions[offset + 2] * scale) - this._minZ;
+      const x1 = Math.min(nx - 1, cx + rings);
+      const y1 = Math.min(ny - 1, cy + rings);
+      const z1 = Math.min(nz - 1, cz + rings);
+      for (let x = Math.max(0, cx - rings); x <= x1; x += 1) {
+        for (let y = Math.max(0, cy - rings); y <= y1; y += 1) {
+          const row = (x * ny + y) * nz;
+          for (let z = Math.max(0, cz - rings); z <= z1; z += 1) {
+            const cell = row + z;
+            const end = start[cell + 1];
+            for (let i = start[cell]; i < end; i += 1) {
+              const other = items[i];
+              if (other === index) continue;
+              const theirs = reach[other];
+              if (theirs > own || (theirs === own && other < index)) continue;
+              if (other > index) callback(index, other);
+              else callback(other, index);
             }
           }
         }

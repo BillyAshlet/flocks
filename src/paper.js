@@ -21,6 +21,8 @@ import { createHuntFigure } from './hunt-figure.js';
 import { createPanicWaveFigure } from './panic-wave-figure.js';
 import { createRiseFilterFigure } from './rise-filter-figure.js';
 import { createPanicForcesFigure } from './panic-forces-figure.js';
+import { createSpeciesFigure } from './species-figure.js';
+import { createTerrainFigure } from './terrain-figure.js';
 import { createSizeRatioFigure } from './size-ratio-figure.js';
 import { createWallFigure } from './wall-figure.js';
 import { TIER_TEXT } from './tier-text.js';
@@ -114,6 +116,8 @@ export function renderPaper(
     onRadiusReset,
     onParamChange,
     onParamReset,
+    onSpeciesChange,
+    onObstaclesChange,
     getState,
     onChapter,
     onHome,
@@ -128,7 +132,7 @@ export function renderPaper(
   const liveValues = [];
   // Figures a section asks for by name, fed the running state by update().
   const figures = [];
-  const FIGURES = { neighbors: createNeighborFigure, scale: createScaleFigure, hunt: createHuntFigure, wave: createPanicWaveFigure, riseFilter: createRiseFilterFigure, panicForces: createPanicForcesFigure,
+  const FIGURES = { neighbors: createNeighborFigure, scale: createScaleFigure, hunt: createHuntFigure, wave: createPanicWaveFigure, riseFilter: createRiseFilterFigure, panicForces: createPanicForcesFigure, species: createSpeciesFigure, terrain: createTerrainFigure,
     sizeRatio: createSizeRatioFigure,
     walls: createWallFigure,
   };
@@ -243,6 +247,8 @@ export function renderPaper(
           onRadiusReset,
           onParamChange,
           onParamReset,
+          onSpeciesChange,
+          onObstaclesChange,
         });
         figures.push(figure);
         fragment.append(figure.element);

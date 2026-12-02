@@ -63,10 +63,10 @@ test('in target-neighbors mode only the cohesion radius is computed', () => {
   assert.equal(derived.alignmentRadius, config.schools[0].alignmentRadius);
 });
 
-test('the hash cell fits a radius set wider than the cohesion radius', () => {
+test('a school’s reach covers a radius set wider than the cohesion radius', () => {
   const config = createDefaultConfig();
   config.schools[0].alignmentRadius = 1.6;
-  assert.ok(deriveExperiment(config).cellSize >= 1.6);
+  assert.ok(deriveExperiment(config).schools[0].reach >= 1.6);
 });
 
 test('visual-length lower bound prevents dense configurations from tunneling', () => {
@@ -309,4 +309,67 @@ test('trait coupling scales speed and turning by quarter powers of body length',
   assert.ok(Math.abs(speedRatio - 2.25 ** 0.25) < 1e-9, 'faster in absolute terms');
   assert.ok(speedRatio < 2.25, 'but fewer body lengths per second');
   assert.ok(Math.abs(turnRatio - 2.25 ** -0.75) < 1e-9, 'turns more slowly');
+});
+
+test('forEachPairWithin hands over every pair within reach exactly once', async () => {
+  const { SpatialHash3D } = await import('./experiment-model.js');
+  let seed = 3;
+  const random = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const count = 400;
+  const positions = new Float32Array(count * 3).map(() => (random() - 0.5) * 4);
+  const alive = new Uint8Array(count).fill(1);
+  alive[7] = 0;
+  // Three kinds of fish: short, middle and long reach.
+  const reach = new Float32Array(count).map((_, i) => [0.3, 0.7, 1.9][i % 3]);
+  const hash = new SpatialHash3D(0.3).build(positions, alive, count);
+  const seen = new Map();
+  hash.forEachPairWithin(reach, (i, j) => {
+    assert.ok(i < j);
+    const key = `${i},${j}`;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  });
+  for (let i = 0; i < count; i += 1) {
+    for (let j = i + 1; j < count; j += 1) {
+      const d = Math.hypot(
+        positions[i * 3] - positions[j * 3],
+        positions[i * 3 + 1] - positions[j * 3 + 1],
+        positions[i * 3 + 2] - positions[j * 3 + 2]
+      );
+      const key = `${i},${j}`;
+      if (alive[i] && alive[j] && d <= Math.max(reach[i], reach[j])) {
+        assert.equal(seen.get(key), 1, `pair ${key} at ${d.toFixed(2)}`);
+      }
+      if (!alive[i] || !alive[j]) assert.equal(seen.get(key), undefined);
+    }
+  }
+  for (const value of seen.values()) assert.equal(value, 1);
+});
+
+test('sumWithin counts exactly the wanted fish within the radius, cells whole or cut', async () => {
+  const { SpatialHash3D } = await import('./experiment-model.js');
+  let seed = 11;
+  const random = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const count = 600;
+  const positions = new Float32Array(count * 3).map(() => (random() - 0.5) * 5);
+  const alive = new Uint8Array(count).fill(1);
+  const schoolIds = new Uint16Array(count).map((_, i) => i % 3);
+  const hash = new SpatialHash3D(0.35).build(positions, alive, count).buildSchoolSums(schoolIds, 3);
+  const wanted = new Uint8Array([1, 0, 1]);
+  const out = new Float64Array(4);
+  for (const [x, y, z, r] of [[0, 0, 0, 1.7], [1.1, -0.4, 0.3, 0.9], [-2, 2, -2, 2.5]]) {
+    for (const accept of [null, (i) => i % 2 === 0]) {
+      hash.sumWithin(x, y, z, r, wanted, accept, out);
+      let n = 0;
+      let sx = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (!wanted[schoolIds[i]] || (accept && !accept(i))) continue;
+        const d = Math.hypot(positions[i * 3] - x, positions[i * 3 + 1] - y, positions[i * 3 + 2] - z);
+        if (d > r) continue;
+        n += 1;
+        sx += positions[i * 3];
+      }
+      assert.equal(out[0], n);
+      assert.ok(Math.abs(out[1] - sx) < 1e-3);
+    }
+  }
 });
